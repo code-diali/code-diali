@@ -1,0 +1,55 @@
+# --- dependencies ---
+node_modules/
+
+# --- build outputs ---
+dist/
+.next/
+out/
+build/
+*.tsbuildinfo
+
+# --- turbo ---
+.turbo/
+
+# --- environment / secrets (see ADR-011 socle; keep .env.example committed) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# --- logs ---
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+
+# --- tests / coverage ---
+coverage/
+coverage.lcov*
+
+# --- IDE / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- database local data ---
+*.db
+*.sqlite
+*.sqlite-journal
+
+# --- artefacts locaux de debug (ne pas versionner) ---
+.tools/
+
+# --- stockage privé GO Q8 : justificatifs & factures JAMAIS versionnés, ---
+# --- JAMAIS dans un répertoire public (les anciens emplacements restent     ---
+# --- ignorés pour les artefacts locaux produits avant la migration Q8) ---
+apps/api/storage/
+apps/api/public/wallet-proofs/
+apps/api/public/invoices/
+# même stockage quand l'API tourne depuis la racine (recette up-p10 : cwd = racine)
+/storage/

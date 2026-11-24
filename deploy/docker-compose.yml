@@ -1,0 +1,330 @@
+# Code Diali — orchestration de déploiement (parcours : VPS dédié + projet
+# Coolify isolé). DÉFAUT = CONFIGURATION PRODUCTION : aucun service n'est
+# publié sur l'hôte (ni PostgreSQL, ni API, ni Web). Coolify = autorité unique
+# reverse proxy/HTTPS (routes du projet Coolify, jamais ce fichier en prod).
+#
+# Validation LAN : charger AUSSI docker-compose.lan.yml (override) :
+#   docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d
+# L'override LAN publie API 3111 / Web 3112 / PG 5433 pour la CONSULTATION
+# depuis l'hôte. HONNÊTETÉ : cette override ne fournit AUCUNE isolation
+# réseau (egress ouvert). L'isolation egress = mode dédié sans ports :
+#   docker compose -f docker-compose.yml -f docker-compose.lan-internal.yml up -d
+#
+# RÈGLES :
+# - Aucune valeur secrète ici : env_file hors Git ou variables injectées.
+# - Aucun migrate/seed au démarrage : jobs explicites (profil "ops").
+# - Noms/volumes préfixés "cdiali-" : aucune collision avec une stack existante.
+# - x-api-env : ancre UNIQUE partagée par `api` ET `check-gates` — l'env du
+#   checker est constructuellement celui du service API (pas deux copies).
+#
+# COMPATIBILITÉ COOLIFY + GARDES RÉELLEMENT EXÉCUTÉES (GO V4) :
+# - Ce fichier n'utilise JAMAIS ${VAR:?} — le validateur Coolify 4.4.6 ne le
+#   supporte pas — et ne contient AUCUN montage ${VAR:-/nonexistent}.
+# - Les valeurs obligatoires sont vérifiées par le service one-shot
+#   `preflight` (deploy/scripts/preflight.sh) qui s'exécute AVANT db/api/web
+#   (depends_on: condition: service_completed_successfully) sur les MÊMES
+#   valeurs ${VAR:-} interpolées : config manquante = exit 1 = docker compose
+#   up échoue = AUCUN service ne démarre. C'est ce chemin qu'emprunte un
+#   déploiement Coolify officiel — aucune retouche manuelle.
+# - Les jobs ops à montage hôte (migrate/backup/restore) sont dans
+#   docker-compose.ops.yml (gardes ${VAR:?} strictes, jamais lu par Coolify)
+#   et sont lancés par deploy/scripts/ops.sh, qui exécute preflight.sh --ops
+#   (vars ops + restauration + validité des chemins hôte) avant tout conteneur.
+
+name: code-diali
+
+x-api-env: &api-env
+  NODE_ENV: production
+  DATABASE_URL: postgresql://${PG_USER:-}:${PG_PASSWORD:-}@db:5432/${PG_DB:-}?schema=public
+  PORT: "3001"
+  JWT_SECRET: ${JWT_SECRET:-}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+  WEB_ORIGIN: ${WEB_ORIGIN:-}
+  # URL API vue par le NAVIGATEUR (pages de paiement hébergées, PUBLIC_API_BASE
+  # lue par payment-provider.service). Runtime.
+  PUBLIC_API_BASE: ${PUBLIC_API_BASE:-${NEXT_PUBLIC_API_URL:-}}
+  # Derrière un reverse proxy local (Coolify/docker network) : uniquelocal =
+  # RFC1918 (réseaux docker) ; "true" est REFUSÉ par le code (forgeable).
+  TRUST_PROXY: ${TRUST_PROXY:-uniquelocal}
+  # Premiers démarrages — gates OFF explicites (GO §5). L'activation se fait
+  # ensuite par l'admin (base) ou par décision documentée (env).
+  PAYMENT_SIMULATOR_ENABLED: "false"
+  HOSTING_C2_ENABLED: "false"
+  HOSTING_C3_ENABLED: "false"
+  HOSTING_C4_ENABLED: "false"
+  ORDER_SWEEP_ENABLED: "false"
+  RENEWAL_SWEEP_ENABLED: "false"
+  RECONCILE_ENABLED: "false"
+
+services:
+  # Contrôle préalable RÉELLEMENT EXÉCUTÉ à chaque démarrage (GO V4).
+  # - One-shot : exit 0 = conforme ; exit 1 = docker compose up échoue, db/api/web
+  #   ne démarrent pas (déploiement Coolify refusé tel quel, stack existante en
+  #   place non modifiée).
+  # - Env = les MÊMES ${VAR:-} que db/api/web (interpolation du même fichier) :
+  #   ce qui est testé est constructuellement ce qui est distribué. Un espace
+  #   réservé vide est un échec (comme l'aurait été ${VAR:?} interdit ici).
+  # - Rebuilt à chaque build (image du projet : <projet>_preflight), aucun
+  #   argument de build, aucune écriture, contrôle seul.
+  preflight:
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    restart: "no"
+    entrypoint: ["bash", "/opt/code-diali/scripts/preflight.sh"]
+    environment:
+      PG_USER: ${PG_USER:-}
+      PG_PASSWORD: ${PG_PASSWORD:-}
+      PG_DB: ${PG_DB:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      WEB_ORIGIN: ${WEB_ORIGIN:-}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+
+  # ---- E6 — initialisation reproductible des volumes applicatifs ----
+  # One-shot, exécuté AVANT `api` (depends_on: service_completed_successfully).
+  # Raison d'être : E4 (API/Web en uid/gid 1000:1000) exige que les volumes
+  # cdiali-storage et cdiali-branding APPARTIENNENT à 1000:1000. Un volume
+  # Docker neuf est créé root:root -> l'API non-root ne peut PLUS y écrire
+  # (upload branding, factures, proofs) ; jusqu'ici cet état ne pouvait être
+  # obtenu que par un conteneur helper lancé HORS BANDE (réserve E4).
+  # Ce job rend l'état reproductible sur une pile neuve, SANS intervention
+  # manuelle — sur le chemin Coolify (docker-compose.yml est le SEUL fichier lu
+  # par le panel) comme en local.
+  # COMPATIBILITÉ COOLIFY : aucun ${VAR:?}, aucun montage hôte, aucun port,
+  # aucun socket Docker, aucun privileged ; même schéma que le one-shot
+  # `preflight` (build api.Dockerfile, restart:"no", entrypoint script).
+  # PRIVILÈGES : root (uid 0) strictement nécessaire — sous cap_drop: ALL
+  # (E3) CAP_CHOWN est absente ; le job est plafonné à CAP_CHOWN + CAP_FOWNER,
+  # s'exécute UNE fois au démarrage et ne touche qu'ownership + permissions
+  # (jamais le contenu : voir deploy/scripts/volumes-init.sh).
+  volumes-init:
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["bash", "/opt/code-diali/scripts/volumes-init.sh"]
+    volumes:
+      - cdiali-storage:/repo/apps/api/storage
+      - cdiali-branding:/repo/apps/api/public/branding
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: ${PG_USER:-}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-}
+      POSTGRES_DB: ${PG_DB:-}
+    volumes:
+      # Clés en HYPHENS (et non underscores) : compose 5.5 (artefact Coolify)
+      # normalise les clés « cdiali_pg » en « cdiali-pg » alors que compose 5.6
+      # local (ops.sh) les conservait tels quels → DEUX volumes distincts, le
+      # second restait vierge → crash P2021 (table absente) au redéploiement
+      # (incident du 18/10/2026). Avec des hyphens, les deux chemins convergent
+      # sur le même volume : clé = nom réellement monté partout.
+      - cdiali-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    expose:
+      - "5432"
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      # E6 : l'API uid/gid 1000 (E4) exige des volumes cdiali-storage et
+      # cdiali-branding possédés par 1000:1000. Le one-shot `volumes-init`
+      # garantit cet état sur une pile NEUVE, sans intervention manuelle
+      # hors bande (réserve E4 close).
+      volumes-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *api-env
+    volumes:
+      - cdiali-storage:/repo/apps/api/storage
+      - cdiali-branding:/repo/apps/api/public/branding
+    expose:
+      - "3001"
+    # ---- E4 — execution non-root (plage jetable c21-hardening-check) ----
+    # uid/gid 1000 = compte « node » présent dans node:22-bookworm-slim.
+    # L'API ne LIT que l'image (755/644) et n'ECRIT que dans les volumes
+    # cdiali-storage et cdiali-branding (propriétaire 1000:1000).
+    # NB : le chown des volumes est fait par un conteneur helper SANS cap_drop
+    # (sous cap_drop ALL, CAP_CHOWN est absent => chown impossible in-container).
+    user: "1000:1000"
+
+    # ---- E5 — racine en lecture seule + tmpfs minimal (plage jetable) ----
+    # read_only : la couche image (dist, node_modules, prisma, public/) devient
+    # strictement non modifiable. Les 3 chemins d'écriture applicatifs sont
+    # DÉJÀ des volumes montés en RW (storage, public/branding) => inchangés.
+    # /tmp : tmpfs 32 Mio, uid/gid 1000 (compte node), mode 1770,
+    #   noexec/nosuid/nodev. Espace scratch STANDARD d'une racine en lecture
+    #   seule (recommandation Docker pour --read-only) : l'image embarque un
+    #   /tmp/node-compile-cache root:root (écrit par pnpm au BUILD, jamais
+    #   réutilisable par uid 1000) ; sans tmpfs, toute écriture os.tmpdir()
+    #   tomberait en EROFS sur la racine RO. AUCUNE écriture /tmp observée au
+    #   runtime (mesuré) : ni npm/npx (CMD = node dist/src/main.js), ni
+    #   extraction du moteur Prisma (libquery_engine*.so.node = moteur
+    #   library in-process), ni child_process dans le code API. Le tmpfs est
+    #   donc un garde-fou d'espace scratch, pas un support de données.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=1770,size=32m
+
+    # ---- E3 — durcissement R7 (plage jetable c21-hardening-check) ----
+    # Hôte de recette relevé : Docker Desktop = 7,61 Gio / 12 vCPU (docker info)
+    # => cas « hôte 8 Go » : plafonds API = 1 Gio / 1 vCPU.
+    # - cap_drop ALL + no-new-privileges : aucun binaire setuid n'est exécuté,
+    #   aucun port < 1024 n'est ouvert (PORT=3001) => surface réduite sans perte
+    #   fonctionnelle (le service tourne en root : le processus garde uid 0 et
+    #   les bits « owner » de ses fichiers, sans capability).
+    # - pids_limit : plafond de threads/processus (Node : quelques dizaines).
+    # - mem_limit/cpus : plafonds, PAS des réservations => la pile live voisine
+    #   n'est pas affamée (mesuré ~226 Mio avant E3).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: "1.0"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+      args:
+        # URL de l'API vue PAR LE CONTENEUR WEB (résolution DNS compose —
+        # jamais localhost entre conteneurs). FIGÉ AU BUILD (rebuild exigé
+        # pour tout changement — n'est PAS modifiable au runtime).
+        API_UPSTREAM: http://api:3001
+        # URL de l'API vue PAR LE NAVIGATEUR — INLINÉE AU BUILD dans le bundle
+        # Next (NEXT_PUBLIC_*) : la modifier au runtime ne change RIEN côté
+        # navigateur ; tout changement exige un REBUILD du service web.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      # Repli runtime interne pour les requêtes serveur du web :
+      API_UPSTREAM: http://api:3001
+    expose:
+      - "3000"
+    # ---- E4 — execution non-root (plage jetable c21-hardening-check) ----
+    # uid/gid 1000 = compte « node » présent dans node:22-bookworm-slim.
+    # Le Web ne monte AUCUN volume : il ne fait que lire l'image (755/644) et
+    # répondre en TCP sur 3000 => aucun ajustement de propriétaire requis.
+    user: "1000:1000"
+
+    # ---- E5 — racine en lecture seule + tmpfs minimal (plage jetable) ----
+    # read_only : .next/, public/, node_modules/ et next.config.mjs passent en
+    # lecture seule. Le Web ne monte AUCUN volume et n'écrit aucun fichier
+    # applicatif (pages App Router + fetch cache:'no-store', pas d'ISR, pas de
+    # next/image : sharp absent de l'image, aucune route handler). Le healthcheck
+    # TCP local (node net.connect) ne lit/écrit rien hors /tmp.
+    # /tmp : tmpfs 64 Mio, mêmes options que l'API (uid/gid 1000, mode 1770,
+    #   noexec/nosuid/nodev). Même rôle d'espace scratch standard sous racine
+    #   RO ; AUCUNE écriture /tmp observée au runtime (mesuré) : pas de npx,
+    #   pas de telemetry (NEXT_TELEMETRY_DISABLED=1), pas d'ISR, pas de
+    #   next/image (sharp absent), aucune route handler, et la clé Server
+    #   Actions Next 15.5 n'est PAS écrite sur disque (aucun writeFile/mkdir
+    #   dans next/dist/server/app-render/encryption.js).
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=1770,size=64m
+
+    # ---- E3 — durcissement R7 (plage jetable c21-hardening-check) ----
+    # Même hôte 8 Go : Web = 4 Gio / 1,5 vCPU (heap Node 3072 Mo figé dans
+    # web.Dockerfile) : invariant mem_limit 4096 Mo > max-old-space-size
+    # 3072 Mo => marge ~1 Gio pour le runtime hors tas V8 — invariant préservé.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: "1.5"
+    # Healthcheck TCP LOCAL, indépendant de l'API : le web ne doit pas être
+    # déclaré unhealthy parce que l'API est lente ou absente. Test TCP sur
+    # 127.0.0.1:3000 via node (ni curl ni nc dans l'image web).
+    healthcheck:
+      test: ["CMD", "node", "-e", "const net=require('net');const s=net.connect(3000,'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));s.setTimeout(3000,()=>{s.destroy();process.exit(1)})"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # Jobs ops SANS montage hôte — restent ici car `check-gates` partage
+  # l'ancre x-api-env avec `api` (les ancres YAML ne traversent PAS deux
+  # fichiers compose). Profil "ops" : jamais démarrés par un simple
+  # "docker compose up". Lancement documenté : deploy/scripts/ops.sh
+  # (preflight runtime exécuté avant chaque commande).
+  # Les jobs migrate/backup/restore (montage hôte + gardes ${VAR:?} strictes)
+  # vivent dans docker-compose.ops.yml.
+
+  # Gates premier démarrage — MÊME env que le service api (ancre x-api-env) :
+  #   ./scripts/ops.sh check-gates --first-boot
+  check-gates:
+    profiles: ["ops"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *api-env
+    entrypoint: ["node", "/opt/code-diali/scripts/bootstrap-check.mjs"]
+
+  # Seed admin initial (ADR-017) — explicite uniquement, avec les informations
+  # saisies pour la nouvelle installation :
+  #   ADMIN_EMAIL=... ADMIN_PASSWORD=... ./scripts/ops.sh seed-admin -e ADMIN_EMAIL -e ADMIN_PASSWORD
+  seed-admin:
+    profiles: ["ops"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${PG_USER:-}:${PG_PASSWORD:-}@db:5432/${PG_DB:-}?schema=public
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_CREATE_ONLY: ${ADMIN_CREATE_ONLY:-}
+    working_dir: /repo/apps/api
+    entrypoint: ["npx", "prisma", "db", "seed"]
+
+volumes:
+  cdiali-pg:
+  cdiali-storage:
+  cdiali-branding:

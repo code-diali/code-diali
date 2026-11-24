@@ -1,0 +1,2101 @@
+// Prisma schema — Phase 1 auth domain (ADR-016).
+// Supersedes the zero-table Phase 0 (ADR-014) for the authentication domain only:
+// introduces the first real, justified business tables `User` and `RefreshToken`,
+// and the real migration baseline (`_prisma_migrations`).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Phase 10 (ADR-027): support ladder — USER < SUPPORT_L1 < SUPPORT_L2 <
+// SUPPORT_L3 < ADMIN. Rank semantics are enforced in auth/roles.ts
+// (ROLE_RANK) and shared by RolesGuard, tickets, console support, web.
+enum Role {
+  ADMIN
+  USER
+  SUPPORT_L1
+  SUPPORT_L2
+  SUPPORT_L3
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  role         Role     @default(USER)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[] // one-time reset links (GO socle, lot A1)
+  emailChangeTokens   EmailChangeToken[] // GO Q3 : vérification de la nouvelle adresse
+  closureRequest      AccountClosureRequest? // GO Q3 : demande de clôture (une par compte)
+  auditLogs           AuditLog[] // audit entries this user performed (Phase 4)
+  subscriptions Subscription[] // client-owned subscriptions (Phase 5)
+  issuedInvites Invitation[] // invitations this admin issued (Phase 5)
+
+  // ── Phase 10 (ADR-027): MFA + OAuth linking ───────────────────────────────
+  // mfaSecretEnc: TOTP secret, AES-256-GCM at rest (CryptoService) — NEVER
+  // returned by the API (only mfaEnabled is). oauthProvider/oauthSubject:
+  // linked Google/GitHub identity (one provider + its subject); the pair is
+  // unique so one social identity can never be attached to two accounts.
+  // githubTokenEnc: GitHub OAuth access token, AES-256-GCM at rest, used by
+  // Phase 10bis (repo auto-detection + Coolify deploy) — also never returned.
+  mfaSecretEnc   String?
+  mfaEnabled     Boolean @default(false)
+  oauthProvider  String?
+  oauthSubject   String?
+  githubTokenEnc String?
+
+  supportCodes      SupportCode[]
+  tickets           Ticket[]
+  ticketMessages    TicketMessage[]
+  knowledgeArticles KnowledgeArticle[] // articles de base de connaissance (Phase 11)
+  deployments       Deployment[] // déploiements GitHub → Coolify (Phase 10bis)
+  clientProjects    ClientProject[] // projets Coolify dédiés du client (Module B)
+  hostingServices   HostingService[] // services hébergement achetés (17B.4F-B1)
+
+  @@unique([oauthProvider, oauthSubject])
+  @@index([email])
+}
+
+// Phase 10 (ADR-027): SINGLETON security feature-flags (one row, same pattern
+// as MailSetting). EVERY security option stays NON-mandatory: the admin turns
+// each on/off to strengthen or relax security. Defaults are all OFF.
+model SecuritySetting {
+  id                      String   @id @default(cuid())
+  turnstileEnabled        Boolean  @default(false)
+  // Phase 11 (demande propriétaire) : l'admin saisit/modifie les clés Turnstile
+  // dans l'UI (/manager/securite) — la clé site est PUBLIQUE (côté widget), la
+  // clé secret est chiffrée AES-256-GCM au repos (jamais exposée, hasSecretKey).
+  turnstileSiteKey        String? // site key publique (widget client)
+  turnstileSecretEnc      String? // secret key chiffrée (siteverify serveur)
+  oauthGoogleEnabled      Boolean  @default(false)
+  oauthGithubEnabled      Boolean  @default(false)
+  mfaRequiredForAdmins    Boolean  @default(false)
+  selfRegistrationEnabled Boolean  @default(false) // création de compte à la commande
+  // Phase 17A.1 : deployEnabled est ACTIVÉ par défaut → bascule une nouvelle
+  // installation sur déploiement OK sauf déni explicite false. Le contrôle de
+  // sécurité et le processus de déploiement restent strictement inchangés.
+  deployEnabled           Boolean  @default(true)
+  // Rate-limit admin du statut public de commande (GET /store/orders/:id/status).
+  // Défauts = protection active 30 requêtes / 60 s. Bornes appliquées au DTO et
+  // re-clampées à la lecture : limit 5..1000, fenêtre 10..3600 s.
+  orderStatusRateLimitEnabled   Boolean @default(true)
+  orderStatusRateLimitMax       Int     @default(30)
+  orderStatusRateLimitWindowSec Int     @default(60)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+// 17B.4C1 — overrides admin du réconciliateur asynchrone (chaîne DB → env → défaut).
+// Singleton DÉTERMINISTE par id fixe (convention BrandConfig « id: 'brand' ») :
+// jamais plusieurs lignes actives. Colonnes NULLABLES = override absent/null →
+// retour au fallback env/défaut. Aucune valeur secrète. La ligne ne démarre
+// AUCUN worker : l'activation réelle reste une fonction 17B.4C2 (config/DI).
+model ReconcileSetting {
+  id                    String   @id // singleton : id fixe 'reconcile'
+  enabled               Boolean? // override de RECONCILE_ENABLED
+  scanIntervalMs        Int?     // override de RECONCILE_SCAN_INTERVAL_MS
+  batchSize             Int?     // override de RECONCILE_BATCH_SIZE
+  leaseMs               Int?     // override de RECONCILE_LEASE_MS
+  attemptAlertThreshold Int?     // override de RECONCILE_ATTEMPT_ALERT_THRESHOLD
+  backoffInitialMs      Int?     // override de RECONCILE_BACKOFF_INITIAL_MS
+  maxBackoffMs          Int?     // override de RECONCILE_MAX_BACKOFF_MS
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+// Phase 10 (ADR-027): client-generated 6-digit support access code. The raw
+// code is shown ONCE and never stored: only HMAC-SHA256(pepper, code) is kept
+// (`codeHash`). One active code per client (generation revokes the previous in
+// a $transaction). 5 wrong attempts auto-lock (revokedAt).
+model SupportCode {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int       @default(0)
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// Phase 10 (ADR-027): minimal support tickets. `escalatedTo` reuses the Role
+// enum (only SUPPORT_L2 / SUPPORT_L3 are valid escalation targets, enforced in
+// the service). `authorEmail` on messages is a denormalized snapshot that
+// survives the author being deleted.
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_CLIENT
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+model Ticket {
+  id          String         @id @default(cuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject     String
+  status      TicketStatus   @default(OPEN)
+  priority    TicketPriority @default(NORMAL)
+  escalatedTo Role?
+  escalatedAt DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  messages TicketMessage[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+model TicketMessage {
+  id          String   @id @default(cuid())
+  ticketId    String
+  ticket      Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId    String?
+  author      User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  authorEmail String // dénormalisé (survit à la suppression de l'auteur)
+  body        String
+  createdAt   DateTime @default(now())
+
+  @@index([ticketId])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique // sha256 of the raw refresh token; raw value never stored
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  // GO Q12 (revue): la rotation reste DANS la même famille de session — logout
+  // et reset/changePassword révoquent TOUTES les lignes de la famille, jamais
+  // seulement le hash présenté ou les lignes encore actives.
+  sessionId String   @default(cuid())
+
+  @@index([userId])
+  @@index([userId, sessionId])
+}
+
+// ── GO socle (lot A1): one-time "forgot password" tokens ──────────────────────
+// tokenHash stores sha256(raw) exactly like refresh tokens/invitations: the raw
+// one-time link value exists ONLY in the email, never at rest. Single-use
+// (usedAt) + short TTL. Superseded rows are deleted when a new link is issued.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique // sha256 of the raw reset token
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ── GO Q3 (item 3) : vérification de la NOUVELLE adresse avant changement ─────
+// Le changement d'email n'est plus immédiat : PATCH /users/me pose une demande,
+// le jeton (sha256 au repos, usage unique, TTL court) est envoyé À LA NOUVELLE
+// adresse ; User.email bascule seulement à la confirmation atomique. Une
+// confirmation concurrente ne réussit qu'une fois (CAS usedAt dans la tx) ;
+// l'unicité est revérifiée sous contrainte (P2002 → 409) dans la transaction.
+model EmailChangeToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique // sha256 of the raw verification token
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  newEmail  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ── GO Q3 (item 3) : demande de clôture de compte ─────────────────────────────
+// Demande (et non exécution) : AUCUNE suppression automatique — les pièces
+// financières (factures, mouvements de portefeuille, commandes) sont
+// volontairement hors périmètre de ce modèle et restent intactes. Le
+// traitement (désactivation/anonymisation) reste une opération manuelle
+// documentée, tracée par resolvedAt/resolvedById.
+enum ClosureRequestStatus {
+  PENDING
+  CANCELLED
+  COMPLETED
+}
+
+model AccountClosureRequest {
+  id             String                @id @default(cuid())
+  userId         String                @unique // une seule demande active par compte
+  user           User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reason         String?
+  status         ClosureRequestStatus  @default(PENDING)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolutionNote String?
+
+  @@index([status])
+}
+
+// ── Phase 2 — core domain (ADR-017): platform-global reference entities ──────
+// Product (catalog item) and Server (infrastructure host) are GLOBAL platform
+// data, administered by the platform in /manager. They carry NO ownerId: they are
+// NOT client-owned. Client-owned resources (Subscription/Service/Deployment…) are
+// deliberately deferred to future phases when a real workflow needs them.
+// Access: Product readable by any authenticated; soldered mutations ADMIN-only.
+// Server fully ADMIN-only (internal infrastructure must not be exposed to clients).
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+// Pack d'hébergement (Catalog) : gabarit réutilisable de ressources proposé à
+// un Produit. Les limites RAM/CPU appliquées à l'app Coolify au déploiement
+// (limits_cpus/limits_memory) ; disque + bande passante = informatifs (Coolify
+// ne les enforce pas au niveau application). Suppression protégée par le FK
+// Restrict de Product.pack (passer status=DISABLED pour dissocier).
+enum PackStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+enum ServerStatus {
+  UNKNOWN
+  PROVISIONING
+  ACTIVE
+  PROBLEM
+  REMOVED
+}
+
+// Module de panneau serveur (adaptateur d'infra). Début = les deux fournisseurs
+// ciblés ; cPanel / DirectAdmin / autres s'ajouteront quand leurs connecteurs
+// seront configurés (ADR-010 providers, ADR-024).
+enum ServerPanelProvider {
+  NONE
+  HESTIA
+  COOLIFY
+}
+
+model Product {
+  id        String        @id @default(cuid())
+  name      String        @unique
+  kind      String        @default("generic") // not an enum yet: product-kind list is immature; promote when stable
+  status    ProductStatus @default(ACTIVE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  subscriptions Subscription[] // clients subscribing to this offering (Phase 5)
+
+  // ── Catalog (Phase 12) — classification + ressources ──────────────────────
+  // Product → ProductCategory (classification, optionnelle, SetNull) et
+  // Product → HostingPack (ressources, Restrict — passer DISABLED pour
+  // dissocier). Le pack pilote les limites appliquées à l'app Coolify au
+  // déploiement (service → subscription → product → pack).
+  categoryId String?
+  category   ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  packId     String?
+  pack       HostingPack?     @relation(fields: [packId], references: [id], onDelete: Restrict)
+
+  // ── Phase 15 — Store / Checkout / Wallet / Facturation (prompt type WHMCS) ─
+  // Fiche produit "vitrine" : le catalogue public ne montre QUE status=ACTIVE
+  // (règle métier centrale du store) et `hidden` (masqué) PRIME même sur ACTIVE
+  // (produit accessible uniquement via lien direct). `slug` = URL publique
+  // app.example.invalid/store/<slug>. Pricing en cents Int (devise BillingSetting).
+  slug               String?          @unique
+  slogan             String?
+  shortDescription   String? // ≤ 50 mots recommandé (vente croisée)
+  // Plan Gratuit : produit à $0 à but d'inscription directe. Marqué ici pour
+  // (a) ouvrir l'inscription sans checkout-intent (signup dédié) et (b) rendre
+  // la fiche produit auth-aware (« Commencez gratuitement » ↦ « Créer un projet »).
+  freePlan           Boolean          @default(false)
+  description        String? // HTML basique (br/strong/em) — fiche produit publique
+  color              String?          @default("#00b377")
+  hidden             Boolean          @default(false) // "Créer en tant que Masqué"
+  displayOrder       Int              @default(0)
+  priceHtCents       Int? // prix HT en centimes (ex 9900 = $99.00)
+  promoPriceHtCents  Int? // prix promo HT affiché barré (optionnel)
+  billingCycle       BillingCycle     @default(ONETIME)
+  taxRateId          String? // taux de taxe référencé depuis la config globale
+  taxRate            TaxRate?         @relation(fields: [taxRateId], references: [id], onDelete: SetNull)
+  domainRequired     Boolean          @default(false) // active l'étape "choix du domaine" au checkout
+  welcomeEmailTemplate String? // nom du template d'email de bienvenue (envoyé après provisioning)
+  stockEnabled       Boolean          @default(false)
+  stockQty           Int?
+  crossSell          Boolean          @default(false) // éligibilité aux ventes croisées
+  // Contrôles du récap /cart, par produit (admin).
+  allowEditConfig      Boolean @default(true) // affiche « Modifier la configuration » sur /cart
+  installationFeeCents Int     @default(0)    // prix d'installation affiché sur le récap (0 = à défaut)
+  // Module de provisioning (méthode réutilisable) + paramètres clé/valeur.
+  provisionModuleId  String?
+  provisionModule    ProvisionMethod? @relation(fields: [provisionModuleId], references: [id], onDelete: SetNull)
+  moduleParams       Json? // clé/valeur spécifiques au module pour CE produit (ex. serveur, template)
+  // Onglet 8 — règles des sous-domaines gratuits de CE produit (1:1).
+  freeSubdomainRule  FreeSubdomainRule?
+  // Multi-catégories (cases à cocher — Onglet 4) : la `category` ci-dessus est la
+  // catégorie PRINCIPALE ; `categoryLinks` porte les catégories additionnelles.
+  categoryLinks      ProductCategoryLink[]
+  options            ProductOption[] // options configurables (Onglet 6)
+  addons             ProductAddon[] // suppléments/add-ons (Onglet 7)
+  checkoutFields     ProductCheckoutField[] // champs de facturation configurables (admin)
+  orders             Order[] // commandes passées sur ce produit (Phase 15)
+  hostingServices    HostingService[] // services achetés référençant ce produit (17B.4F-B1)
+}
+
+// ── Phase 15 — Taux de taxe (config globale, Onglet 2 référence ces taux) ─────
+// L'admin définit des taux nommés (ex. "TVA 20% Standard", "Exonéré") ; le défaut
+// d'install est Exonéré (0%). Un produit référence un TaxRate ; null = 0%.
+model TaxRate {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  ratePercent Decimal  @db.Decimal(5, 2) // ex 20.00, 5.50, 0.00
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[] // produits référençant ce taux
+}
+
+// ── Phase 15 — Lien produit ↔ catégorie (multi-catégories, Onglet 4) ──────────
+model ProductCategoryLink {
+  id         String          @id @default(cuid())
+  productId  String
+  product    Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   ProductCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, categoryId])
+}
+
+// ── Phase 15 — Option configurable (Onglet 6) ────────────────────────────────
+// Option ajustable par le client à l'achat, avec ses choix possibles portant
+// chacun un supplément de prix (ex. "RAM additionnelle: +1/+2/+4 Go → +X/mois").
+model ProductOption {
+  id        String                @id @default(cuid())
+  productId String
+  product   Product               @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name      String
+  required  Boolean               @default(false)
+  sortOrder Int                   @default(0)
+  choices   ProductOptionChoice[]
+
+  @@index([productId])
+}
+
+model ProductOptionChoice {
+  id              String         @id @default(cuid())
+  optionId        String
+  option          ProductOption  @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  label           String
+  priceDeltaHtCents Int // supplément de prix HT en centimes (+$X par cycle)
+  sortOrder       Int            @default(0)
+
+  @@index([optionId])
+}
+
+// ── Phase 15 — Supplément / add-on (Onglet 7) ────────────────────────────────
+// Extension proposable au moment de la commande (sauvegarde quotidienne, IP
+// dédiée…), chacun avec nom, description, prix.
+model ProductAddon {
+  id           String   @id @default(cuid())
+  productId    String
+  product      Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name         String
+  description  String?
+  priceHtCents Int // prix HT en centimes (par cycle du produit)
+  sortOrder    Int      @default(0)
+
+  @@index([productId])
+}
+
+// ── Phase 15 — Champ de facturation configurable (Onglet admin, par produit) ──
+// L'admin définit les champs que le client remplit à l'étape /cart (nom, email,
+// tél par défaut ; possibilité d'ajouter société, adresse, note…). `key` = identifiant
+// stable (name|email|phone|company|…) réutilisé côté serveur au checkout ; `enabled`
+// retire un champ du formulaire, `required` impose la saisie, `sortOrder` ordonne.
+model ProductCheckoutField {
+  id          String   @id @default(cuid())
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  key         String // name | email | phone | company | custom_*
+  label       String
+  type        CheckoutFieldType @default(TEXT) // TEXT | EMAIL | TEL
+  placeholder String?
+  required    Boolean  @default(false)
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0)
+
+  @@index([productId])
+}
+
+enum CheckoutFieldType {
+  TEXT
+  EMAIL
+  TEL
+}
+
+// ── Phase 15 — Règles des sous-domaines gratuits (Onglet 8, 1:1 par produit) ──
+// Les domaines ELIGIBLES = la liste des zones racines Cloudflare (table Domain,
+// status ACTIVE) — l'admin en ajoute via le module DNS ; le client choisit celui
+// qui lui convient dans une liste déroulante au checkout. `allowedDomainIds`
+// vide = tous les domaines ACTIVE (défaut). Préfixes réservés + contraintes de
+// format alimentent la validation de l'étape domaine du tunnel d'achat.
+model FreeSubdomainRule {
+  id               String   @id @default(cuid())
+  productId        String   @unique
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  allowedDomainIds String[] @default([]) // vides = tous les Domain ACTIVE
+  reservedPrefixes String[] @default([]) // mots/prefixes interdits (ex. "admin", "www")
+  minLength        Int      @default(3)
+  maxLength        Int      @default(40)
+  allowedChars     String   @default("a-z0-9-")
+  rejectPattern    String? // regex additionnelle à rejeter (optionnelle)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+// ── Phase 15 — Méthode de provisioning réutilisable (Onglet 3) ──────────────
+// Registre de "méthodes de module de provisioning" (nom, endpoint/webhook,
+// actions déclenchées : create_app / dns / ssl / backup…). Un produit choisit une
+// méthode + des moduleParams. DISTINCT de DeploymentModule (placement des apps
+// GitHub→Coolify existant) : ici il s'agit de la méthode d'approvisionnement
+// d'une commande store (app WordPress + sous-domaine + SSL).
+enum ProvisionAction {
+  CREATE_APP
+  CONFIGURE_DNS
+  GENERATE_SSL
+  ENABLE_BACKUP
+}
+
+model ProvisionMethod {
+  id          String            @id @default(cuid())
+  name        String            @unique
+  code        String            @unique // slug machine, ex "icode-wp-orchestrator"
+  description String?
+  endpoint    String? // endpoint/webhook d'appel de la méthode
+  actions     ProvisionAction[] // actions déclenchées par cette méthode
+  isActive    Boolean           @default(true)
+  isSystem    Boolean           @default(false) // méthode intégrée (non supprimable)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  products Product[]
+}
+
+model HostingPack {
+  id                 String            @id @default(cuid())
+  name               String            @unique
+  description        String?
+  ramMb              Int // RAM (Mo)
+  cpuCores           Float             @default(1) // cœurs (fraction autorisée, ex 0.5)
+  storageLimit       Int? // stockage limite (Go) — VALEUR ENREGISTRÉE, quota NON actif
+  // encore (architecture Plan.cpu_limit / memory_limit / storage_limit : seule la
+  // RAM/CPU sont appliqués à la création ; le système de quota disque arrive après
+  // la mise en prod).
+  bandwidth          String? // bande passante, label libre ex « 1 To / mois »
+  // Quota d'applications du plan (Phase 13) : 1 / 5 / 10… null = illimité. Le
+  // nombre d'apps du client sous l'abonnement ACTIF lié à ce pack est plafonné.
+  maxApps            Int?
+  // Nombre de sous-domaines gratuits inclus dans le pack (onglet Packs de la
+  // fiche produit). INFORMATIF pour l'instant (affiché à l'admin) : la logique
+  // métier d'enforcement (quota de sous-domaines utilisables par commande/client)
+  // n'est pas encore décidée — voir point ouvert dans le plan (Bloc A).
+  freeSubdomainsIncluded Int?
+  // Méthode de déploiement du plan (Phase 13) : le module (A projet partagé /
+  // B projet client) qui héberge les apps de ce pack. null = déploiement non
+  // configuré pour ce pack (le module par défaut actif fait office de fallback).
+  deploymentModuleId String?
+  deploymentModule   DeploymentModule? @relation(fields: [deploymentModuleId], references: [id], onDelete: SetNull)
+  status             PackStatus        @default(ACTIVE)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  products   Product[] // packs référencés par des produits (Restrict)
+  categories ProductCategory[] // catégories dont ce pack est le recommandé
+  deployments Deployment[] // apps créées sous ce pack (Phase 17 — quota par pack)
+  hostingServices HostingService[] // services dont CE pack est la référence à l'achat (17B.4F-B1)
+}
+
+// ── Phase 13 — modules/méthodes de déploiement (A/B) ─────────────────────────
+// Un DeploymentModule définit COMMENT les apps client sont placées sur Coolify :
+//  - SHARED_PROJECT (Module A) : toutes les apps vont dans UN projet Coolify
+//    partagé, choisi par l'admin (liste live, page Packs) — généralisé pour le
+//    serveur du module.
+//  - PER_CLIENT_PROJECT (Module B) : chaque client a SON projet Coolify, nommé
+//    avec un id client unique (retrouvable par le support), créé à la première
+//    app ; toutes les apps du client y vivent.
+// Les HostingPack sont liés à un module (pack → module). Overrides optionnels de
+// limites de ressource appliqués aux apps déployées par ce module.
+enum DeploymentModuleKind {
+  SHARED_PROJECT // Module A — projet partagé
+  PER_CLIENT_PROJECT // Module B — projet dédié par client
+}
+
+model DeploymentModule {
+  id                   String               @id @default(cuid())
+  name                 String               @unique // ex « Module A — projet partagé »
+  code                 String               @unique // ex "A", "B", "C"…
+  kind                 DeploymentModuleKind
+  description          String?
+  isActive             Boolean              @default(true)
+  // Serveur Coolify sur lequel le module déploie (doit être COOLIFY + connecté).
+  serverId             String?
+  server               Server?              @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  // Module A : projet Coolify partagé sélectionné par l'admin (liste live).
+  sharedProjectUuid    String?
+  sharedProjectName    String? // snapshot lisible (affiché au support)
+  // Module B : préfixe du nom du projet client (ex « client » → client-<uid>).
+  perClientPrefix      String               @default("client")
+  // Overrides de limites appliqués aux apps de CE module (optionnel).
+  overrideRamMb        Int?
+  overrideCpuCores     Float?
+  overrideStorageLimit Int?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  packs          HostingPack[] // plans liés à ce module
+  clientProjects ClientProject[] // projets client créés par ce module (Module B)
+  deployments    Deployment[]
+  hostingServices HostingService[] // services achetés sous CE module (17B.4F-B1)
+}
+
+// Projet Coolify dédié d'un client (Module B) — UN par (client, serveur, module).
+// Créé paresseusement à la première app (POST /projects Coolify, idempotent) ou
+// via l'action admin « Créer le projet maintenant » (page Utilisateurs).
+model ClientProject {
+  id          String            @id @default(cuid())
+  userId      String
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serverId    String
+  server      Server            @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  // Lien indicatif vers le module qui a créé le projet (trace) — nul après un
+  // autre module : le projet client est UNIQUE par (client, serveur), toutes
+  // ses apps y vivent quel que soit le module B utilisé.
+  moduleId    String?
+  module      DeploymentModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  name        String // ex « client-<uid> »
+  projectUuid String // uuid du projet Coolify
+  // ── 17B.4F-B1 — relation de TRANSITION vers le service hébergement ─────────
+  // Nullable pendant toute la migration legacy : aucun projet existant n'est
+  // relié artificiellement (classification = 17B.4F, backfill = 17B.4F-D).
+  // La contrainte historique @@unique([userId, serverId]) reste EN PLACE : elle
+  // porte encore tous les parcours actuels et ne sera retirée qu'en 17B.4F-D,
+  // après migration du resolver vers (hostingServiceId, serverId).
+  // RÉFÉRENCEMENT DU RISQUE (formulation exacte) : un utilisateur ne peut pas
+  // encore disposer de plusieurs projets ClientProject DISTINCTS sur le même
+  // serveur ; cela bloque le futur projet dédié par HostingService, PAS
+  // plusieurs applications dans le projet legacy actuel.
+  // La nouvelle
+  // contrainte est SANS CONFLIT avec les lignes legacy : PostgreSQL traite les
+  // NULL comme distincts (NULLS DISTINCT), donc tous les projets à
+  // hostingServiceId NULL coexistent sous (NULL, serverId).
+  hostingServiceId String?
+  // RESTRICT (référentiel fail-closed) : un service encore rattaché à un projet
+  // client ne peut être SUPPRIMÉ — aucune désolidarisation silencieuse, le
+  // cleanup métier (17B.4F-D) précède toute suppression. Rien n'est mis à NULL.
+  hostingService   HostingService? @relation(fields: [hostingServiceId], references: [id], onDelete: Restrict)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  deployments Deployment[] // apps déployées dans ce projet (tracabilité)
+
+  // Un SEUL projet Coolify par client par serveur — l'app suivante réutilise,
+  // elle ne recrée jamais un projet.
+  @@unique([userId, serverId])
+  // Futur : UN SEUL projet par service hébergement et par serveur (17B.4F-D).
+  @@unique([hostingServiceId, serverId])
+  @@index([userId])
+}
+
+model ProductCategory {
+  id                String       @id @default(cuid())
+  name              String       @unique
+  description       String?
+  displayOrder      Int          @default(0)
+  recommendedPackId String? // pack suggéré lors de la création d'un produit de cette catégorie
+  recommendedPack   HostingPack? @relation(fields: [recommendedPackId], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  products Product[] // produits de cette catégorie (SetNull)
+  productCategoryLinks ProductCategoryLink[] // liens multi-catégories (Phase 15)
+}
+
+model Server {
+  id       String       @id @default(cuid())
+  name     String       @unique
+  hostname String
+  status   ServerStatus @default(UNKNOWN)
+
+  // Détails d'infrastructure (ADR-024) — affichés/édités sur /manager/serveurs,
+  // alimentés plus tard par la vraie connexion aux serveurs (ADR-007/010).
+  ipAddress        String? // adresse IP publique/privée
+  port             Int? // port de gestion (SSH/API)
+  provider         String? // fournisseur (Hetzner, OVH, VPS…)
+  region           String? // région / localisation (ex. fra1, paris)
+  quotaMaxAccounts Int? // quota max de comptes hébergés
+  strictTls        Boolean             @default(true) // vérifier strictement les certificats TLS des requêtes API
+  panelProvider    ServerPanelProvider @default(NONE) // adaptateur de panneau serveur
+
+  // Sonde de connectivité réelle (Phase 8, ADR-025) — alimentés par
+  // POST /api/servers/:id/check. null = jamais sondé ; le statut reste piloté
+  // manuellement par l'admin (le résultat de la sonde propose une bascule).
+  lastCheckedAt   DateTime?
+  lastProbeOk     Boolean?
+  lastProbeDetail String?
+
+  // Crédentials API panneau + état de vérification (Phase 9, ADR-010/ADR-008).
+  // alimentés/décryptés uniquement côté API ; `apiTokenEnc` est toujours chiffré
+  // au repos (AES-256-GCM via CryptoService, clé maîtresse ENCRYPTION_KEY) et
+  // JAMAIS renvoyé par l'API (seul `hasApiToken` l'est, dans la vue masquée).
+  apiBaseUrl         String? // URL de base de l'API du panneau (ex. https://panel.exemple.com/api/v1)
+  apiTokenEnc        String? // jeton/clé d'accès API chiffré au repos (jamais déchiffré côté client)
+  apiUser            String? // utilisateur API (Hestia : « api » ; Coolify : inutilisé)
+  coolifyProjectUuid String? // projet Coolify cible pour les déploiements (uuid) ; défaut "0" si absent
+  coolifyServerUuid  String? // serveur Coolify cible (uuid) ; défaut "0" si absent
+  panelVerifiedAt    DateTime? // dernier POST /api/servers/:id/panel-verify
+  panelOk            Boolean? // résultat du dernier test API (true = panneau joignable + authentifié)
+  panelDetail        String? // détail lisible du dernier test API
+
+  // Métriques annoncées du serveur (Phase 9bis) — auto-détectées via l'API du
+  // panneau quand c'est possible (Hestia `sysinfo`), sinon saisies manuellement
+  // par l'admin (détails impossibles à récupérer => champ libre). null = inconnu.
+  ramMb          Int? // RAM totale (Mo)
+  cpuCores       Int? // nombre de cœurs CPU
+  diskGb         Int? // disque total (Go)
+  bandwidthLimit String? // limite de bande passante (label libre, ex. "2 To / mois")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  deployments       Deployment[] // déploiements GitHub → Coolify sur ce serveur (Phase 10bis)
+  deploymentModules DeploymentModule[] // modules/méthodes de déploiement de ce serveur (Phase 13)
+  clientProjects    ClientProject[] // projets Coolify client hébergés ici (Module B)
+}
+
+// ── Phase 4 — audit journal (ADR-019) ────────────────────────────────────────
+// Append-only, readable only by ADMIN, emitted explicitly by services. No
+// update/delete endpoints. actorId is a real (nullable) FK to User — null when
+// the actor isn't a valid account (e.g. a failed login). actorEmail is a
+// denormalized snapshot that survives the user being deleted or renamed.
+// resourceType/resourceId are polymorphic strings (the referenced resource
+// varies: user/product/server), so there is deliberately NO relation to them.
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  actor        User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail   String?
+  action       String
+  resourceType String?
+  resourceId   String?
+  details      Json?
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([resourceType])
+  @@index([action])
+}
+
+// ── Phase 5 — invitations (ADR-020) ─────────────────────────────────────────
+// Public self-registration is CLOSED (ADR-020). New USER accounts are created
+// only through an ADMIN-issued invitation. The raw invite token is shown once
+// (surfaced in /manager until an email strategy exists); only its sha256 is
+// stored, like the refresh token. issuerId is nullable + SetNull so a deleted
+// admin's pending invites survive.
+
+model Invitation {
+  id        String    @id @default(cuid())
+  email     String
+  tokenHash String    @unique // sha256 of the raw one-time token
+  issuerId  String?
+  issuer    User?     @relation(fields: [issuerId], references: [id], onDelete: SetNull)
+  expiresAt DateTime
+  usedAt    DateTime?
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([email])
+}
+
+// ── Phase 5 — client workspace (ADR-021) ────────────────────────────────────
+// First CLIENT-OWNED resources (the workflow ADR-017 deferred until a real one
+// existed): a USER subscribes to a platform Product; once an ADMIN approves the
+// Subscription, the client can request a Service under it; the ADMIN assigns a
+// hosting Server (the client never touches infrastructure). Provisioning is a
+// status-transition STUB — real provider deploy (ADR-010) and async jobs
+// (ADR-007) remain OUT of scope and Deployment stays deferred.
+// Ownership is enforced in the service layer: a USER can only reach their own
+// subscriptions/services (404 for anyone else's).
+
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE // approved by admin
+  REJECTED
+  SUSPENDED
+  CANCELLED
+}
+
+model Subscription {
+  id        String             @id @default(cuid())
+  userId    String
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  status    SubscriptionStatus @default(PENDING)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  // Commande store à l'origine de l'abonnement (création ou upgrade). Tous les
+  // abonnements passent par la procédure de commande ; l'upgrade repointe la MÊME
+  // ligne. 1:1.
+  orderId String? @unique
+  order   Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  // Services hébergement nés de CET abonnement (17B.4F-B1) — relation inverse
+  // uniquement : aucun abonnement existant n'est transformé dans cette phase.
+  hostingServices HostingService[]
+
+  // Q-A (GO item 4) — factures émises POUR CET abonnement (échéances renouvelées).
+  // Relation inverse portée par Invoice.subscriptionId.
+  invoices Invoice[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+// ── Phase 10bis — déploiement GitHub → Coolify (Deployment) ──────────────────
+// Ressource PROPRIÉTÉ du client (même pattern que Subscription/Service, ADR-021) :
+// un dépôt GitHub du client est déployé par la plateforme sur le serveur Coolify
+// « actuellement connecté » — celui que l'admin a affecté au Service ACTIVE du
+// client (panelProvider=COOLIFY + panelOk=true). L'ownership est vérifiée dans le
+// service (where userId — un autre client voit 404). `coolifyUuid` est l'UUID de
+// l'application côté Coolify : stocké côté serveur UNIQUEMENT, jamais renvoyé au
+// client (pas d'exposition d'infrastructure, ADR-021). Le statut est pollé par le
+// client (GET /api/client/deployments/:id rafraîchit l'état via l'API Coolify).
+
+enum DeploymentStatus {
+  PENDING
+  DEPLOYING
+  ACTIVE // déploiement terminé avec succès
+  FAILED
+}
+
+// Phase 17 (3c) — suivi du statut d'application des limites RAM/CPU sur une app.
+// null = pas de limites applicables (pas de pack ACTIVE) ou non tenté. PENDING_RETRY
+// = échec précédent, en attente d'une re-application (bouton admin, jamais automatique).
+enum LimitsStatus {
+  APPLIED // limites posées sur Coolify avec succès
+  FAILED // échec best-effort (l'app tourne sans cap — signalé au monitoring admin)
+  PENDING_RETRY // marqué pour ré-essai manuel
+}
+
+model Deployment {
+  id                 String            @id @default(cuid())
+  userId             String
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Phase 13 (Bloc 4) : le client déploie SANS choisir un Service (table retirée) —
+  // la cible est résolue depuis le pack ACTIF → module A/B.
+  serverId           String?
+  server             Server?           @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  repoFullName       String // "owner/repo" tel que détecté sur GitHub (mode GH lié) ou dérivé de l'URL (mode URL)
+  repoUrl            String? // URL git collée par le client (mode URL 10bis.5) — null en mode GitHub lié
+  buildPack          String? // build pack envoyé à Coolify (nixpacks/dockerfile/…) — jamais exposé en infrastructure
+  appName            String? // nom de l'application côté Coolify (mode URL : modifiable par le client)
+  branch             String            @default("main")
+  coolifyUuid        String? // UUID de l'application Coolify (jamais exposé au client)
+  status             DeploymentStatus  @default(PENDING)
+  detail             String?
+  // Phase 3 (Cloudflare) : sous-domaine gratuit alloué au déploiement. `fqdn`
+  // (ex monapp.example.invalid) est l'URL reachable exposée au client ; elle est
+  // portée par la classe ClientSubdomain (l'enregistrement DNS créé sur Cloudflare).
+  subdomain          String?
+  domainId           String?
+  domain             Domain?           @relation(fields: [domainId], references: [id], onDelete: SetNull)
+  fqdn               String?           @unique
+  clientSubdomain    ClientSubdomain?
+  // Phase 16 — build « file-based » (codediali.toml / netlify.toml) → config du
+  // build appliquée à Coolify et persistée ici pour re-déploiement déterministe.
+  baseDirectory      String? // monorepo : sous-dossier racine du build
+  buildCommand       String? // commande de build
+  installCommand     String? // commande d'installation de dépendances
+  publishDirectory   String? // dossier de publication (sortie de build / statique)
+  functionsDirectory String? // dossier de fonctions (best-effort, info)
+  environment        Json? // variables d'environnement du BUILD (whitelist)
+  // Phase 13 — projet Coolify qui héberge l'app (monitoring + support). Le
+  // module (A partagé / B client) et le projet client (Module B) sont tracés.
+  coolifyProjectUuid String?
+  moduleId           String?
+  module             DeploymentModule? @relation(fields: [moduleId], references: [id], onDelete: SetNull)
+  clientProjectId    String?
+  clientProject      ClientProject?    @relation(fields: [clientProjectId], references: [id], onDelete: SetNull)
+  // Phase 17 (3c/3d) — suivi des limites appliquées + quota PAR PACK (jamais
+  // fusionné entre packs). `packId` = pack (produit) à l'origine de la création ;
+  // `limitsRamMb`/`limitsCpu` = limites EFFECTIVES appliquées à cette app (override
+  // du module primant sur le pack, cf. limits.util). `limitsStatus` trace un échec
+  // d'application (best-effort côté client) pour un suivi/une re-application visible.
+  packId           String?
+  pack             HostingPack?   @relation(fields: [packId], references: [id], onDelete: SetNull)
+  limitsStatus     LimitsStatus?
+  limitsRamMb      Int?
+  limitsCpu        Float?
+  limitsRetryCount Int            @default(0)
+  limitsLastError  String?
+  // Fix critique prod (2026-09-14) — chaque app STORE est une row **distincte**
+  // liée à SA commande. Avant, le chemin store réutilisait la row par
+  // `{ userId, repoFullName }` et l'ÉCRASAIT au nouvel app (coolifyUuid/fqdn) :
+  // plusieurs commandes du même produit s'effondraient en UNE seule row, la
+  // commande précédente disparaissait de l'espace client et son sous-domaine
+  // était perdu. `orderId` (unique) = une app par commande, retry idempotent.
+  orderId          String?          @unique
+  order            Order?           @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  // Phase 17B — réconciliateur asynchrone des déploiements restés DEPLOYING après
+  // le proof-gate borné (file anti-famine, backoff borné, confirmation terminale
+  // sur 2 lectures espacées). `reconcileNextAt` = prochaine échéance d'éligibilité
+  // (null = jamais planifiée/legacy → éligible immédiatement, NULLS FIRST) ;
+  // `reconcileAttempts` = lectures indéterminées consécutives (backoff) ;
+  // `reconcileTerminalFailures` = preuves terminales FAILED consécutives ;
+  // `reconcileLastCheckedAt` = dernière lecture externe (diagnostic). Aucune donnée
+  // sensible (dates + compteurs) — le détail vit dans AuditLog/OrderStatusHistory.
+  reconcileNextAt           DateTime?
+  reconcileAttempts         Int            @default(0)
+  reconcileTerminalFailures Int            @default(0)
+  reconcileLastCheckedAt    DateTime?
+  // ── 17B.4F-B1 — service hébergement propriétaire de cette app ──────────────
+  // TRANSITION uniquement : null sur TOUTES les lignes existantes (legacy) et
+  // sur tout déploiement créé avant l'activation du quota par service. Le lien
+  // se pose (1) via l'allocation persistante HostingServiceAllocation, jamais
+  // par écriture directe opportuniste. RESTRICT (référentiel fail-closed) :
+  // un service encore lié à un déploiement ne peut être SUPPRIMÉ — aucune
+  // désolidarisation silencieuse, le cleanup métier précède toute suppression.
+  // Aucun déploiement n'est relié arbitrairement dans B1.
+  hostingServiceId String?
+  hostingService   HostingService? @relation(fields: [hostingServiceId], references: [id], onDelete: Restrict)
+  createdAt                 DateTime       @default(now())
+  updatedAt                 DateTime       @updatedAt
+
+  allocations HostingServiceAllocation[] // réservations de slot de ce service (17B.4F)
+
+  @@index([userId])
+  @@index([status])
+  @@index([packId])
+  @@index([limitsStatus])
+  @@index([status, reconcileNextAt])
+  @@index([hostingServiceId])
+}
+
+// ── Phase 17B.4F-B1 — FONDATION ADDITIVE : service acheté + allocation ────────
+// `HostingService` = UNE instance de service achetée par un client (1 ligne par
+// achat), porteuse des snapshots commerciaux FIGÉS à l'achat : la modification
+// future du catalogue (pack/produit/module) ne modifie JAMAIS silencieusement
+// le contrat acheté. `HostingServiceAllocation` = réservation persistante d'un
+// slot d'application sur CE service (verrou transactionnel + allocation, phase
+// 17B.4F-C). Le quota futur est appliqué PAR hostingServiceId — jamais globalement
+// par utilisateur ni par pack. Aucune ligne n'est créée par la migration et
+// aucun endpoint ne mutant ces modèles n'existe en B1.
+enum HostingServiceStatus {
+  PROVISIONING // acheté, pas encore pleinement provisionné
+  ACTIVE // service opérationnel
+  SUSPENDED // suspendu (facturation/support) — apps existantes inchangées
+  CANCELLATION_PENDING // résiliation demandée, pas encore effective
+  CANCELLED // résilié — PLUS AUCUNE réservation de slot autorisée
+  REVIEW_REQUIRED // ambiguïté métier (classification legacy) — résolution admin
+}
+
+enum HostingServiceAllocationStatus {
+  RESERVED // slot réservé (consomme)
+  BOUND // lié à un déploiement (consomme)
+  RELEASING // libération en cours, provider incertain (CONSOMME encore — un slot
+  // incertain n'est jamais libéré d'office)
+  RELEASED // libéré (ne consomme plus) — transition implémentée en 17B.4F-C
+}
+
+model HostingService {
+  id     String           @id @default(cuid())
+  userId String // AUTORITÉ d'ownership — toujours issue du jeton serveur,
+  // jamais fournie comme autorité par un client
+  // RESTRICT (référentiel fail-closed) : un utilisateur possédant un service
+  // hébergement ne peut être SUPPRIMÉ — cleanup métier obligatoire d'abord.
+  user   User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  // ── Provenance commerciale (nullable pendant la transition) ───────────────
+  // 1:1 et UNIQUE : UNE commande / UN abonnement ne portent QU'UN service.
+  // SetNull : la suppression d'une commande/abonnement ne supprime pas le
+  // service acheté (les snapshots restent la référence contractuelle).
+  orderId        String?        @unique
+  order          Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  subscriptionId String?        @unique
+  subscription   Subscription?  @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  // ── Références historiques au catalogue (nullable, SetNull) ───────────────
+  // Résolution = pour SUIVRE le catalogue ; CONTRACT = les snapshots ci-dessous.
+  // Aucune de ces colonnes n'est recalculée après création.
+  productId           String?
+  product             Product?           @relation(fields: [productId], references: [id], onDelete: SetNull)
+  packId              String?
+  pack                HostingPack?       @relation(fields: [packId], references: [id], onDelete: SetNull)
+  deploymentModuleId  String?
+  deploymentModule    DeploymentModule?  @relation(fields: [deploymentModuleId], references: [id], onDelete: SetNull)
+
+  status HostingServiceStatus @default(PROVISIONING)
+
+  // ── Snapshots contractuels (figés à l'achat, jamais recalculés) ───────────
+  // maxAppsSnapshot : null = ILLIMITÉ — convention explicite et déjà testée du
+  // repo (« maxApps = null ⇒ illimité », deployments.service) ; 0 = aucun slot.
+  // Valeur négative INTERDITE (service + contrainte CHECK). ramMb/cpuCores sont
+  // NOT NULL : un service sans limites RAC/CPU exploitables n'existe pas.
+  maxAppsSnapshot        Int?
+  ramMbSnapshot          Int
+  cpuCoresSnapshot       Float
+  storageLimitGbSnapshot Int? // informatif (quota disque non actif, cf. HostingPack)
+  packNameSnapshot       String? // libellé lisible du pack acheté
+  productNameSnapshot    String? // libellé lisible du produit acheté
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  deployments  Deployment[] // apps rattachées (17B.4F-D)
+  allocations  HostingServiceAllocation[] // réservations de slots
+  clientProjects ClientProject[] // projets dédiés de ce service (17B.4F-D)
+
+  @@index([userId])
+  @@index([status])
+  @@index([packId])
+}
+
+model HostingServiceAllocation {
+  id               String                    @id @default(cuid())
+  hostingServiceId String // NOT NULL : une allocation appartient à UN seul service
+  // RESTRICT (référentiel fail-closed) : un service portant AU MOINS UNE
+  // allocation ne peut être SUPPRIMÉ — le slot reste compté, aucune ligne
+  // d'allocation n'est détruite silencieusement. Libération = 17B.4F-C,
+  // suppression du service = cleanup métier explicite puis suppression.
+  hostingService   HostingService            @relation(fields: [hostingServiceId], references: [id], onDelete: Restrict)
+  // ≤ 1 allocation par déploiement — UNIQUE : un Deployment ne peut jamais être
+  // compté deux fois dans deux slots différents. SetNull : si la ligne déploiement
+  // disparaît, l'allocation RESTE (slot encore consommé tant que non libérée).
+  deploymentId String?              @unique
+  deployment   Deployment?          @relation(fields: [deploymentId], references: [id], onDelete: SetNull)
+  // Clé d'idempotence/réservation UNIQUE : un retry concurrent de la même
+  // réservation ne crée JAMAIS une deuxième ligne (refus explicite, pas de
+  // double consommation silencieuse).
+  idempotencyKey String @unique
+  status         HostingServiceAllocationStatus @default(RESERVED)
+  reservedAt     DateTime @default(now())
+  boundAt        DateTime?
+  releasedAt     DateTime?
+
+  // ── 17B.4F-C1 (additif) ───────────────────────────────────────────────────
+  // Empreinte HMAC versionnée du payload EXACT de réservation
+  // (`fp:v1:<hex>`, cf. hosting-fingerprint.ts) : un rejeu avec la même clé
+  // mais un payload différent est REFUSÉ. Jamais journalisée.
+  requestFingerprint String?
+  // Marqueur local IRRÉVOCABLE : « l'intention d'appel provider a été
+  // committée avant toute écriture réseau » — écriture atomique, jamais
+  // effacée, jamais posée sur RELEASED. Ne prouve NI un résultat provider NI
+  // une reprise distante (contrats C2–C4).
+  providerIntentAt   DateTime?
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Index de comptage/verrouillage : le quota futur compte les statuts
+  // CONSOMMANTS (RESERVED | BOUND | RELEASING) par service — jamais un simple
+  // count(*) Deployment.
+  @@index([hostingServiceId, status])
+}
+
+// ── Phase 3 — DNS & sous-domaines Cloudflare (demande propriétaire) ──────────
+// Le contrôle DNS EST Cloudflare ("proxy live") : la table des enregistrements
+// lit/écrit directement l'API v4 (Bearer). Les tables locales ne PORTENT que la
+// configuration : le compte (CloudflareSetting, SINGLETON comme SecuritySetting),
+// les zones racines importées (Domain, la "liste" que l'admin sélectionne) et
+// les sous-domaines alloués aux apps client (ClientSubdomain).
+// Le jeton est AES-256-GCM au repos (CryptoService) et JAMAIS renvoyé par l'API
+// (seule une vue `hasApiToken`).
+
+enum DomainStatus {
+  ACTIVE
+  DISABLED // retiré de l'UI mais conservé (aucune nouvelle allocation)
+}
+
+enum SubdomainStatus {
+  PENDING // en attente de création côté Cloudflare
+  CREATED // enregistrement CNAME créé (recordId)
+  ERROR // échec de création DNS
+}
+
+// SINGLETON (un champ racine, ≤ 1 domaine racine) — même patron que SecuritySetting.
+model CloudflareSetting {
+  id           String   @id @default(cuid())
+  apiTokenEnc  String? // jeton Cloudflare API, AES-256-GCM — jamais exposé
+  accountEmail String?
+  rootDomainId String?  @unique // ≤ 1 racine sélectionnée (singleton)
+  rootDomain   Domain?  @relation("RootDomain", fields: [rootDomainId], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+// Zones racines importées depuis le compte Cloudflare ("la liste" admin).
+model Domain {
+  id               String             @id @default(cuid())
+  name             String             @unique // ex example.invalid
+  zoneId           String             @unique // zone Cloudflare (id de zone)
+  // Hostname cible des CNAME clients (ex panel.example.invalid). Si non renseigné,
+  // fallback : hostname du serveur associé à la Service déployée.
+  cnameTarget      String?
+  status           DomainStatus       @default(ACTIVE)
+  rootOf           CloudflareSetting? @relation("RootDomain") // 1:1 — la racine sélectionnée
+  clientSubdomains ClientSubdomain[]
+  deployments      Deployment[]
+  // Phase 4 — ordres du store qui choisissent ce domaine comme racine.
+  requestedOrders Order[] @relation("OrderRequestedDomain")
+  effectiveOrders Order[] @relation("OrderEffectiveDomain")
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+}
+
+// Allocation d'un sous-domaine libre à l'app d'un client (au déploiement).
+model ClientSubdomain {
+  id           String          @id @default(cuid())
+  subdomain    String // ex "monapp" (partie sous le domaine racine)
+  domainId     String
+  domain       Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  fqdn         String          @unique // ex monapp.example.invalid
+  recordId     String? // id de l'enregistrement DNS Cloudflare créé
+  status       SubdomainStatus @default(PENDING)
+  deploymentId String?         @unique // ≤ 1 sous-domaine par déploiement
+  deployment   Deployment?     @relation(fields: [deploymentId], references: [id], onDelete: SetNull)
+  createdAt    DateTime        @default(now())
+
+  @@index([domainId])
+  @@index([status])
+}
+
+// ── Phase 6 — mail/SMTP configuration (ADR-022) ─────────────────────────────
+// SINGLETON row (one row, managed firstOrCreate by MailSettingsService): the
+// admin-managed SMTP configuration used to EMAIL invitation links (the Phase 5
+// manual token surfacing in /manager stays as a fallback). `enabled` gates
+// AUTOMATIC sending on invite creation; the manual "send test email" endpoint
+// works against the saved config regardless. `passwordEnc` holds the SMTP
+// password AES-256-GCM-encrypted at rest (CryptoService, master key
+// ENCRYPTION_KEY) — it is NEVER returned by the API (only `hasPassword`).
+
+model MailSetting {
+  id          String   @id @default(cuid())
+  enabled     Boolean  @default(false)
+  host        String
+  port        Int      @default(587)
+  secure      Boolean  @default(false) // true = implicit TLS (465), false = STARTTLS (587)
+  user        String?
+  passwordEnc String?
+  fromEmail   String
+  fromName    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ── Phase 11 — base de connaissance (KnowledgeArticle) ──────────────────────
+// UNE table pour les DEUX bases demandées par le propriétaire :
+//  - `audience = ADMIN` : base "Admin only" — articles INFORMATIF (récap des
+//    phases effectuées, champ `phase` lié), TECHNIQUE (détails d'implémentation)
+//    et HOWTO (comment utiliser les options du système) — jamais servis au client.
+//  - `audience = CLIENT` : base accessible au client (/aide) — articles de
+//    support / explication des options, le tout géré et publié par l'admin
+//    (statut DRAFT → PUBLISHED → ARCHIVED ; seul PUBLISHED est servi).
+// `body` est du HTML (sanitisé à l'affichage), `summary` un extrait en clair.
+// `slug` est unique par audience. L'API n'expose jamais un article non-PUBLISHED
+// côté client ; côté admin, tout est visible.
+
+enum KnowledgeAudience {
+  ADMIN // base interne admin : informative / technique / howto
+  CLIENT // base publique /aide : support + explication des options
+}
+
+enum KnowledgeType {
+  INFORMATIVE // récap des phases effectuées (ADMIN)
+  TECHNICAL // détails techniques du projet (ADMIN)
+  HOWTO // guide "comment faire" (ADMIN) — et support (CLIENT)
+}
+
+enum KnowledgeStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model KnowledgeArticle {
+  id          String            @id @default(cuid())
+  audience    KnowledgeAudience
+  type        KnowledgeType
+  status      KnowledgeStatus   @default(DRAFT)
+  title       String
+  slug        String
+  summary     String?
+  body        String // HTML
+  category    String? // catégorie client (ex. "Prise en main", "Facturation") — ADMIN: phase ou domaine
+  phase       String? // ex. "Phase 10" — lié à un article INFORMATIF
+  tags        String[]          @default([]) // étiquettes libres (recherche)
+  authorId    String?
+  author      User?             @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  authorEmail String // dénormalisé (survit à la suppression de l'auteur)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  publishedAt DateTime?
+
+  @@unique([audience, slug])
+  @@index([audience, status])
+  @@index([audience, category])
+}
+
+// Phase 14 (ADR-0xx): branding white-label, SINGLETON (une ligne, id fixe
+// 'brand'). La plateforme est vendue à plusieurs marques (un brand/install) :
+// partie publique `GET /api/brand` alimente le front (nom/logo/couleurs), et
+// l'admin configure via /manager/apparence. Valeurs par défaut = marque actuelle
+// (celle gravée dans web/src/config/brand.ts + tokens --brand-*). primaryColor
+// pilote toute l'UI (les autres teintes en dérivent), reset restaure les défauts.
+enum BrandLogoType {
+  DEFAULT // initiales du nom (tile), logo actuel par défaut
+  TEXT // wordmark : nom stylisé (logoText)
+  IMAGE // image importée (fichier servi via /branding/*)
+}
+
+model BrandConfig {
+  id           String        @id // singleton — id fixe 'brand'
+  name         String        @default("Code Diali")
+  sub          String        @default("Self-hosted hosting control plane")
+  tagline      String? // tag de pilule (ex. "CLOUD", null = aucun)
+  hostname     String? // domaine de la marque (stocké/affiché, non routant pour l'instant)
+  logoType     BrandLogoType @default(DEFAULT)
+  logoText     String? // wordmark si logoType = TEXT
+  logoUrl      String? // chemin relatif /branding/<file> si logoType = IMAGE
+  logoShowText Boolean       @default(false) // IMAGE : afficher aussi le wordmark
+  primaryColor String        @default("#00b377")
+  accentColor  String? // null = dérivé de primary
+  updatedById  String? // acteur admin (audit/affichage, sans relation forte)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+// ── Phase 15 — STORE / CHECKOUT / WALLET / FACTURATION (type WHMCS) ──────────
+// Tunnel de vente GRAND PUBLIC (pas de compte obligatoire) + solde prépayé
+// (wallet) + back-office commandes & facturation. Devise par défaut USD,
+// taxe par défaut Exonéré (0%) (décisions propriétaire, 2026-09-08). Argent
+// toujours en CENTS (Int) pour éviter les erreurs de flottant ; taux de taxe en
+// Decimal. Aucun fournisseur de paiement CARTE pour l'instant (virement +
+// transfert manuel d'abord) — PaymentMethodType.CARD réservé pour l'étape 5.
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+  ONETIME
+}
+
+enum CustomerAccountType {
+  LIGHT // aucun mot de passe — identifié par email (lien magique / mot de passe temporaire)
+  FULL // compte « complet » (utilisateur existant ou créé)
+}
+
+enum PaymentMethodType {
+  BANK_TRANSFER // virement — coordonnées affichées + référence unique, valide admin/webhook
+  MANUAL_TRANSFER // transfert manuel (Western Union / mobile money…) avec preuve uploadée
+  CARD // carte bancaire (réservé — intégration prestataire à venir, étape 5)
+}
+
+enum FeeType {
+  NONE
+  PERCENT
+  FIXED
+  PERCENT_AND_FIXED
+}
+
+enum WalletTransactionType {
+  CREDIT // recharge du wallet (recharge validée)
+  DEBIT // débit lié à une commande / facture
+  REFUND // remboursement (recrédite le wallet)
+  ADJUSTMENT // ajustement manuel admin
+}
+
+enum WalletTxStatus {
+  PENDING // recharge virement/transfert en attente de validation admin
+  SUCCEEDED
+  FAILED
+  CANCELED
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT // En attente de paiement
+  PAID // Payée
+  PROVISIONING // En cours de provisioning
+  ACTIVE // Active
+  SUSPENDED // Suspendue
+  CANCELLED // Annulée
+  REFUNDED // Remboursée
+}
+
+enum OrderDomainType {
+  NONE // produit sans domaine requis
+  EXISTING_DOMAIN // « Mon domaine existant » — attente de propagation DNS
+  FREE_SUBDOMAIN // sous-domaine gratuit — créé + lié à l'app au provisioning
+}
+
+enum OrderDomainStatus {
+  NONE
+  AWAITING_NS_PROPAGATION // pointe vers des nameservers à vérifier périodiquement
+  READY // sous-domaine créé (DNS + SSL) ou propagation confirmée
+}
+
+enum InvoiceStatus {
+  UNPAID
+  PAID
+  CANCELLED
+  REFUNDED
+  CREDITED // réglé par avoir (credit note)
+}
+
+enum InvoiceLineKind {
+  PRODUCT
+  OPTION
+  ADDON
+  ADJUSTMENT
+  CREDIT
+}
+
+enum ProvisioningStepStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
+  SKIPPED
+}
+
+// ── Client (compte "léger" ou "complet") ───────────────────────────────────
+// Identifié par email. Un client peut exister SANS compte utilisateur
+// « traditionnel » (type LIGHT) : l'accès se fait par lien sécurisé envoyé par
+// email (lien magique / mot de passe temporaire, étape 5). `userId` relie à un
+// compte existant quand il y en a un. `walletBalanceCents` est dérivé des
+// WalletTransaction et mis à jour en $transaction (jamais une simple lecture).
+model Customer {
+  id                String              @id @default(cuid())
+  email             String              @unique
+  name              String
+  phone             String?
+  accountType       CustomerAccountType @default(LIGHT)
+  userId            String?             @unique // comptes « complets » liés à un User
+  walletBalanceCents Int                @default(0)
+  // GO Stripe (lot carte) — devise EXPLICITE du solde. Le portefeuille reste
+  // mono-devise : `walletBalanceCents` est TOUJOURS exprimé dans cette devise.
+  // Base démontrée du rétro-remplissage (migration) : `BillingSetting.currency`
+  // de la plateforme (défaut USD) — aucune devise n'est jamais déduite d'un
+  // montant isolé. Toute opération dans une autre devise est REFUSÉE (jamais de
+  // conversion de change automatique, jamais d'addition USD+EUR).
+  walletCurrency     String              @default("USD")
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  walletTransactions WalletTransaction[]
+  orders             Order[]
+  invoices           Invoice[]
+  cardPayments       CardPayment[] // GO Stripe — intentions de paiement carte
+
+  @@index([email])
+}
+
+// ── Moyen de paiement (config admin, section 3.2) ──────────────────────────
+// Un moyen par ligne : actif/inactif, type, configuration d'affichage (config
+// Json : coordonnées bancaires, instructions de transfert…), frais éventuels.
+// Les SECRETS (clés API carte) seront stockés chiffrés (`configEnc`,
+// CryptoService AES-256-GCM) à l'étape 5 — JAMAIS renvoyés (seul `hasConfig`).
+model PaymentMethod {
+  id            String            @id @default(cuid())
+  name          String            @unique
+  type          PaymentMethodType
+  isActive      Boolean           @default(false) // activé/désactivé par l'admin (global)
+  displayOrder  Int               @default(0)
+  config        Json? // paramètres NON secrets (coordonnées bancaires, instructions)
+  configEnc     String? // secrets chiffrés (carte) — jamais exposés par l'API
+  feeType       FeeType           @default(NONE)
+  feePercent    Decimal?          @db.Decimal(5, 2) // % si PERCENT
+  feeFixedCents Int? // frais fixe en centimes si FIXED
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  walletTransactions WalletTransaction[] // recharges via ce moyen
+  orders             Order[] // commandes réglées via ce moyen (snapshot)
+}
+
+// Lot « moyens de paiement » — réglages OPÉRATIONNELS des parcours, en base
+// (jamais d'édition de fichiers d'environnement). SINGLETON id 'singleton'
+// (même convention que ReconcileSetting/BrandConfig). Trois interrupteurs
+// INDÉPENDANTS : désactiver l'un ne touche jamais les autres ni l'historique
+// du portefeuille.
+//
+// RÈGLE DE MIGRATION (documentée) — un NOUVEAU moyen n'est JAMAIS activé
+// automatiquement à l'installation :
+//   • cardOrderPaymentEnabled = false  → le paiement direct par carte (NOUVEAU
+//     dans ce lot) démarre désactivé, activation explicite par l'admin ;
+//   • walletPaymentEnabled    = true   → comportement existant préservé
+//     (règlement par solde déjà proposé) ;
+//   • cardTopupEnabled        = true   → comportement existant préservé
+//     (recharge carte déjà proposée, restreinte par la config prestataire).
+// Les lignes PaymentMethod existantes ne sont JAMAIS modifiées par la migration.
+// Ces réglages n'affectent QUE les NOUVELLES opérations : la réception des
+// webhooks, la confirmation, le rapprochement et le remboursement d'un
+// paiement déjà engagé restent possibles après désactivation.
+model PaymentSettings {
+  id                      String   @id // singleton : id fixe 'singleton'
+  walletPaymentEnabled    Boolean  @default(true) // règlement d'une commande par solde
+  cardOrderPaymentEnabled Boolean  @default(false) // paiement DIRECT d'une commande par carte
+  cardTopupEnabled        Boolean  @default(true) // recharge du portefeuille par carte
+  bankTransferTopupEnabled Boolean @default(true) // recharge du portefeuille par virement (V1 : défaut = comportement existant)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+// ── Transaction wallet (solde client) ─────────────────────────────────────
+// Journal append-only des CREDIT/DEBIT/REFUND/ADJUSTMENT. `idempotencyKey`
+// UNIQUE garantit l'idempotence de toute opération financière (pas de double
+// débit en cas de double clic/retry, section 7). `reference` = référence
+// humaine unique pour les virements. `proofPath` = preuve de paiement uploadée
+// (virement/transfert), lisible admin + client concerné uniquement.
+model WalletTransaction {
+  id              String              @id @default(cuid())
+  customerId      String
+  customer        Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  type            WalletTransactionType
+  amountCents     Int // positif
+  currency        String              @default("USD")
+  status          WalletTxStatus      @default(PENDING)
+  paymentMethodId String?
+  paymentMethod   PaymentMethod?      @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
+  methodName      String? // snapshot du moyen de paiement
+  reference       String?             @unique // ref. de virement / transfert
+  // GO Q8 — référence de rapprochement bancaire saisie par l'ADMIN au moment
+  // de la constatation des fonds (validate). Unicité = un même encaissement ne
+  // peut financer qu'UN crédit (null tant que le dépôt n'est pas constaté).
+  bankRef         String?             @unique
+  idempotencyKey  String              @unique
+  orderId         String?
+  invoiceId       String?
+  proofFileName   String? // nom du fichier de preuve uploadé (virement/transfert)
+  proofPath       String? // chemin de la preuve stockée (admin + client seulement)
+  proofMime       String?
+  adminActorId    String? // qui a validé/rejeté une recharge (audit)
+  adminActorEmail String? // snapshot (survit à la suppression de l'acteur)
+  note            String?
+  // GO Stripe — litige carte sur CETTE recharge : drapeau visible (admin +
+  // client « intervention nécessaire »), JAMAIS de dette silencieuse et
+  // JAMAIS de modification automatique du solde à ce stade.
+  disputedAt      DateTime?
+  createdAt             DateTime            @default(now())
+  processedAt           DateTime?
+
+  refund                Refund? // GO Q9 — traçabilité du remboursement que ce crédit sert
+
+  @@index([customerId])
+  @@index([status])
+}
+
+// ═════════════════════════════════════════════════════════════════════
+// GO Q9 — Remboursements & avoirs : fondations internes.
+//
+// `Refund` = journal des intentions de remboursement, LIÉS au paiement
+// d'origine (orderId + invoiceId) :
+//  • plafond cumulé : PENDING + SUCCEEDED ≤ montant encaissé (Order.amountTtcCents
+//    sous verrou FOR UPDATE — la commande sérialise ses propres remboursements) ;
+//  • idempotence : `idempotencyKey` unique — même clé + même intention = rejeu
+//    sans effet, même clé + intention différente = 409 ;
+//  • concurrence : verrou commande d'ABORD (ordre canonique commande → facture →
+//    client, identique au paiement) ;
+//  • interne (WALLET_CREDIT) : exécuté dans la même TX que la création —
+//    opération indépendante du prestataire ;
+//  • externe (EXTERNAL_CARD) : reste PENDING tant que le prestataire n'a pas
+//    CONFIRMÉ réellement (providerRef null) — jamais de succès déclaré sans
+//    confirmation réelle (adaptateur carte volontairement non configuré) ;
+//  • avoirs : `issueCreditNote` émet un Invoice lié par `creditNoteOfId`.
+model Refund {
+  id                  String           @id @default(cuid())
+  // GO Stripe — nullable DEPUIS ce lot : un remboursement de RECHARGE carte
+  // n'a pas de commande (rattachement = `cardPaymentId` ci-dessous). Les
+  // remboursements de commande continuent d'exiger `orderId` (mêmes garde-fous).
+  orderId             String?
+  order               Order?           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  invoiceId           String? // facture d'origine (paiement encaissé visé)
+  invoice             Invoice?         @relation("RefundOrigin", fields: [invoiceId], references: [id], onDelete: SetNull)
+  // GO « paiement direct » — paiement carte d'origine : rattachement au
+  // paiement, au compte marchand et à la devise d'origine, avec plafond
+  // cumulé sur CE paiement. Présent pour TOUT remboursement d'origine carte :
+  // recharge de portefeuille (`orderId` null) ET règlement de commande
+  // (`orderId` + `cardPaymentId` TOUS DEUX renseignés — les deux liens
+  // coexistent pour suivre l'origine).
+  // Plusieurs remboursements partiels possibles sur le même paiement
+  // (l'unicité d'intention est portée par `idempotencyKey`).
+  cardPaymentId       String?
+  cardPayment         CardPayment?     @relation(fields: [cardPaymentId], references: [id], onDelete: Cascade)
+  kind                RefundKind
+  status              RefundStatus     @default(PENDING)
+  amountCents         Int // strictement positif
+  currency            String           @default("USD")
+  reason              String?
+  issueCreditNote     Boolean          @default(false)
+  idempotencyKey      String           @unique // clé fournie par l'admin (header Idempotency-Key)
+  walletTransactionId String?          @unique // trace du crédit wallet (interne)
+  walletTransaction   WalletTransaction? @relation(fields: [walletTransactionId], references: [id], onDelete: SetNull)
+  creditNoteInvoiceId String?          // pièce d'avoir émise pour CE remboursement (GO P5 : une pièce par remboursement, liée via creditNoteOfId)
+  creditNoteInvoice   Invoice?         @relation("RefundCreditNote", fields: [creditNoteInvoiceId], references: [id], onDelete: SetNull)
+  providerRef         String? // référence prestataire — null tant que non confirmé RÉELLEMENT
+  // GO P5 — instant (commité AVANT tout appel réseau) où l'intention a été
+  // RÉELLEMENT DISPATCHÉE au prestataire. Distingue « jamais envoyée »
+  // (null → annulation sûre + compensation) d'« envoyée mais non résolue»
+  // (non null → RÉSULTAT INCERTAIN : annulation REFUSÉE, réservation conservée,
+  // preuve concluante exigée avant toute compensation).
+  dispatchedAt         DateTime?
+  // GO V3 §1 — PROPRIÉTAIRE de l'émission EN COURS (jeton unique, lease sur
+  // `dispatchClaimedAt`) : seules les écritures de résultat du propriétaire
+  // courant sont acceptées (CAS `dispatchOwner`), une réponse tardive d'un
+  // prédécesseur dépossédé n'écrase jamais l'issue du successeur.
+  dispatchOwner        String?
+  dispatchClaimedAt    DateTime?
+  createdByUserId     String?
+  createdByEmail       String? // snapshot acteur (survit à la suppression)
+  failureReason       String?
+  processedAt         DateTime?
+  createdAt           DateTime         @default(now())
+
+  @@index([orderId])
+  @@index([cardPaymentId])
+  @@index([providerRef])
+}
+
+enum RefundStatus {
+  PENDING // créé — effets non appliqués (externe : attente confirmation réelle)
+  SUCCEEDED // interne appliqué (wallet crédité) ou externe confirmé réellement
+  FAILED // échec explicite (failureReason porté)
+}
+
+enum RefundKind {
+  WALLET_CREDIT // interne — recrédite le wallet (indépendant du prestataire)
+  EXTERNAL_CARD // externe — prestataire carte (adaptateur Stripe TEST actif dans ce lot)
+}
+
+// GO clôture §1 — identité DURABLE des remboursements OBSERVÉS côté
+// prestataire. Le compteur `CardPayment.refundedCents` est calculé par UNION
+// des identités distinctes :
+//
+//   refundedCents = max(courant,
+//                       somme des remboursements INTERNES soldés (Refund),
+//                       somme des observations EXTERNES distinctes soldées
+//                         (cette table, identité = providerRef),
+//                       plancher CUMULATIF charge.amount_refunded)
+//
+//  - le montant INDIVIDUEL d'un `refund.*` n'est JAMAIS traité comme un cumul
+//    de charge (cumul = uniquement `charge.amount_refunded`) ;
+//  - une observation portant la même `providerRef` qu'un remboursement
+//    interne soldé n'est PAS recomptée (une identité = un montant) ;
+//  - `amountCents null` = montant inconnu → INCERTITUDE explicite, conservée
+//    jusqu'au rapprochement admin (`acknowledgedAt`) ; l'incertitude bloque
+//    les opérations dépendantes du plafond.
+model RefundObservation {
+  id             String      @id @default(cuid())
+  cardPaymentId  String
+  cardPayment    CardPayment @relation(fields: [cardPaymentId], references: [id], onDelete: Cascade)
+  providerCode   String // fournisseur ayant authentifié l'observation
+  providerRef    String // identité prestataire du remboursement (re_…)
+  amountCents    Int? // null = montant inconnu → incertitude explicite
+  status         String // succeeded | pending | failed | canceled
+  source         String // webhook:refund.* | webhook:charge.refunded | reconcile
+  acknowledgedAt DateTime? // rapprochement admin (incertitude levée, trace conservée)
+  acknowledgedBy String? // snapshot acteur du rapprochement
+  firstSeenAt    DateTime    @default(now())
+  lastSeenAt     DateTime    @updatedAt
+
+  @@unique([cardPaymentId, providerRef])
+  @@index([cardPaymentId])
+}
+
+// ═══ GO Stripe — connecteur carte (Code Diali) ═════════════════════════
+// Décisions propriétaires figées ici : marque publique « Code Diali », société
+// « Code Diali LLC » (identité légale CONFIGURABLE, jamais dans le logo ni les
+// titres commerciaux), Stripe = seul prestataire de ce lot, PaymentCloud
+// viendra par un connecteur DISTINCT (aucune implémentation fictive, aucun
+// bouton de paiement non fonctionnel), USD par défaut + EUR prévu, MAD hors
+// périmètre, aucun encaissement réel ni activation production.
+
+enum CardPaymentStatus {
+  CREATED // session de paiement ouverte — aucun paiement constaté
+  PROCESSING // paiement en cours côté prestataire (INCERTAIN — aucun crédit)
+  SUCCEEDED // capturé + crédité côté serveur (wallet)
+  FAILED // refusé / échec — aucun crédit
+  CANCELED // annulé par le client ou le prestataire — aucun crédit
+  EXPIRED // session expirée sans paiement — aucun crédit
+  PARTIALLY_REFUNDED // remboursé partiellement vers la carte
+  REFUNDED // intégralement remboursé vers la carte
+  NEEDS_REVIEW // incohérence montant/devise/client → intervention admin
+}
+
+enum CardPaymentKind {
+  TOPUP // recharge de portefeuille par carte
+  ORDER // règlement DIRECT d'une commande par carte (aucun mouvement wallet)
+}
+
+enum PaymentWebhookStatus {
+  RECEIVED // reçu, traitement en cours / à reprendre
+  PROCESSED // traité (ou doublon neutralisé) — 200 renvoyé
+  IGNORED // type d'événement hors périmètre — 200 renvoyé
+  FAILED // échec de traitement — 500 pour rejeu prestataire
+}
+
+// Configuration du connecteur (SINGLETON par `code`). Les SECRETS sont chiffrés
+// AES-256-GCM (CryptoService, ENCRYPTION_KEY) dans `secretKeyEnc` /
+// `webhookSecretEnc` et ne sont JAMAIS renvoyés par l'API (seuls des
+// indicateurs `has*`). `environment` = test|live ; `liveEnabled` reste false
+// (refus explicite de toute écriture live dans ce lot).
+model PaymentProviderSetting {
+  id                    String   @id @default(cuid())
+  code                  String   @unique // "stripe" (aujourd'hui) | "paymentcloud" (futur, connecteur distinct)
+  displayName           String
+  isActive              Boolean  @default(false)
+  environment           String   @default("test") // "test" uniquement dans ce lot
+  liveEnabled           Boolean  @default(false) // TOUJOURS false — garde live
+  merchantAccount       String? // identifiant compte marchand (ex. acct_…) — non secret, snapshot sur chaque opération
+  publishableKey        String? // pk_test_… — non secret (jamais la clé secrète)
+  secretKeyEnc          String? // sk_test_… chiffrée — jamais exposée
+  webhookSecretEnc      String? // whsec_… chiffrée — jamais exposée
+  webhookEndpointUrl    String? // URL affichée à l'admin pour la config côté prestataire
+  allowedCurrencies     Json? // ["USD","EUR"] — MAD hors périmètre
+  lastCheckAt           DateTime? // dernière « vérifier la connexion » (appel prestataire réel)
+  lastCheckAccount      String? // id compte marchand confirmé par ce contrôle
+  lastCheckError        String?
+  createdByUserId       String?
+  updatedByUserId       String?
+  updatedByEmail        String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+// Intention de paiement PAR CARTE (recharge de portefeuille). Le navigateur
+// n'est JAMAIS autorité : montant, devise, client, compte marchand,
+// environnement et référence sont déterminés et revérifiés côté serveur, à la
+// création comme à la confirmation (webhook signé ou relecture serveur).
+model CardPayment {
+  id                   String            @id @default(cuid())
+  reference            String            @unique // ref interne affichable "CDP-XXXX"
+  customerId           String
+  customer             Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  kind                 CardPaymentKind   @default(TOPUP)
+  status               CardPaymentStatus @default(CREATED)
+  amountCents          Int
+  currency             String // ISO minuscules ("usd"/"eur") + symbole d'affichage côté UI
+  providerCode         String // "stripe" (connecteur utilisé)
+  environment          String // "test" (live refusé dans ce lot)
+  merchantAccount      String // snapshot du compte marchand au moment de l'opération
+  livemode             Boolean? // reçu du prestataire (false = test)
+  providerSessionRef   String? // ex. cs_test_…
+  providerPaymentRef   String? // ex. pi_… (paiement d'origine, cible des remboursements)
+  checkoutUrl          String? // page hébergée du prestataire (rendue au client, pas un secret)
+  idempotencyKey       String            @unique // clé client — double-clic = UNE session
+  walletTransactionId  String?           @unique // crédit wallet appliqué (jamais deux)
+  refundedCents        Int               @default(0) // REMBOURSÉ RÉELLEMENT (issue connue, confirmée)
+  // GO P6 — séparation montants : `pendingRefundCents` = SOMME DES RÉSERVATIONS
+  // (remboursements encore PENDING, avec ou sans référence prestataire).
+  // Plafond = refundedCents + pendingRefundCents + demande ≤ amountCents.
+  pendingRefundCents   Int               @default(0)
+  // GO P3 — machine d'état de l'APPEL PRESTATAIRE de création (jamais un statut
+  // métier, toujours en parallèle) :
+  //   null       = appel jamais tenté ;
+  //   DISPATCHED = identité persistée AVANT le réseau (en vol) ;
+  //   RESOLVED   = réponse prestataire obtenue (références persistées, OU
+  //                refus certain 4xx) ;
+  //   UNCERTAIN  = réponse perdue / échec réseau ou 5xx : RÉSULTAT INCERTAIN,
+  //                reprise contrôlée avec la MÊME clé d'idempotence prestataire
+  //                (Stripe : rejeu sûr 24 h), JAMAIS de seconde session.
+  providerCallState    String?
+  // GO V3 §1 — PROPRIÉTAIRE de la tentative d'appel EN COURS : jeton unique
+  // généré à la revendication. Seul le propriétaire peut écrire l'issue de
+  // SON appel (CAS `dispatchOwner`), et seul un propriétaire dont le lease
+  // (`dispatchClaimedAt`) est expiré peut être dépossédé (reprise contrôlée,
+  // jamais deux émissions simultanées).
+  dispatchOwner        String?
+  dispatchClaimedAt    DateTime?
+  // GO P3 — instant du DERNIER envoi réseau : au-delà de 24 h, la clé
+  // d'idempotence Stripe étant épongée, une reprise automatique ne garantit
+  // plus l'absence de seconde session → intervention humaine.
+  dispatchedAt         DateTime?
+  failureCode          String?
+  failureMessage       String?
+  disputedAt           DateTime? // litige carte constaté (événement prestataire)
+  interventionNeeded   Boolean           @default(false)
+  interventionReason   String?
+  expiresAt            DateTime?
+  paidAt               DateTime?
+  // Lot « paiement direct commande » — rattachement à la commande réglée.
+  // NON UNIQUE : plusieurs tentatives de règlement peuvent exister sur une
+  // même commande (double-clic, reprise) ; l'unicité du RÈGLEMENT est portée
+  // par le CAS commande `PENDING_PAYMENT → PAID` sous verrou `FOR UPDATE`.
+  // Un remboursement d'une commande réglée par carte porte `orderId` ET
+  // `cardPaymentId` (voir modèle Refund).
+  orderId              String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  refunds  Refund[]
+  events   PaymentWebhookEvent[]
+  observations RefundObservation[]
+
+  @@index([customerId])
+  @@index([status])
+  @@index([providerSessionRef])
+  @@index([orderId])
+}
+
+// Journal DURABLE et idempotent des événements prestataire reçus.
+// `@@unique([providerCode, eventId])` = un même événement n'est traité qu'UNE
+// fois (doublons = 200 neutre) ; l'état CAS des lignes métier protège des
+// livraisons concurrentes et désordonnées. Le payload (aucun secret) est
+// conservé pour la reprise après interruption et l'audit.
+model PaymentWebhookEvent {
+  id            String              @id @default(cuid())
+  providerCode  String
+  eventId       String // evt_…
+  type          String
+  livemode      Boolean?
+  environment   String
+  // GO V3 §3 — identité SOURCE DURABLE de la réception : compte marchand,
+  // ligne de configuration et version (`updatedAt`) qui ont authentifié le
+  // corps (signature vérifiée sous CE contexte). Le rejeu (`reconcileDue`)
+  // utilise CES colonnes, JAMAIS la configuration courante : une rotation de
+  // configuration entre réception et rejeu n'attribue jamais l'événement au
+  // mauvais compte. `null` = événement antérieur à la capture d'identité →
+  // rejeu conservateur visible (jamais d'origine inventée).
+  merchantAccount     String?
+  sourceSettingId     String?
+  sourceConfigVersion DateTime?
+  status        PaymentWebhookStatus @default(RECEIVED)
+  attempts      Int                 @default(1)
+  payload       Json?
+  error         String?
+  cardPaymentId String?
+  cardPayment   CardPayment?        @relation(fields: [cardPaymentId], references: [id], onDelete: SetNull)
+  // GO P3 — rapprochement fiable : un événement de CONFIRMATION reçu AVANT le
+  // rattachement des références n'est jamais enterré en « ignoré ». La ligne
+  // reste RECEIVED avec une échéance `reconcileAt` (état durable à reprendre) ;
+  // le rapprochement est rejoué à la persistance des références puis à chaque
+  // réception webhook. `reconciledAt` trace l'issue.
+  reconcileAt    DateTime?
+  reconciledAt   DateTime?
+  receivedAt    DateTime            @default(now())
+  processedAt   DateTime?
+
+  @@unique([providerCode, eventId])
+  @@index([status])
+  @@index([reconcileAt])
+}
+
+// ── Commande (Order) ───────────────────────────────────────────────────────
+// Une commande du tunnel de vente public. Montants en cents avec des snapshots
+// dénormalisés (client, produit, paiement) pour une traçabilité qui survit aux
+// changements. `domainType/domainValue` portent le choix de domaine (étape 2.2).
+// `renewsOrderId` chaîne les renouvellements d'abonnement (cycle récurrent).
+model Order {
+  id                String            @id @default(cuid())
+  // Hash déterministe (email + config + montant + moyen) — garantit qu'un
+  // double-clic / retry identique ne crée qu'UNE commande (§7 idempotence).
+  idempotencyKey    String?           @unique
+  // Socle commercial — confirmation de paiement :
+  // `paidAt` = instant T où le règlement a été CONFIRMÉ côté serveur (jamais
+  // inféré d'une méthode active). `idempotencyBase` = hash d'intention de
+  // contenu : le 1er achat porte idempotencyKey = base ; un rachat APRÈS
+  // annulation crée une NOUVELLE clé (hash(base|ancienneCommande)) sans
+  // jamais supprimer les anciennes clés. `clientKey` (header Idempotency-Key
+  // fourni par le client) : même clé + contenu différent = conflit (409).
+  paidAt            DateTime?
+  idempotencyBase   String?
+  clientKey         String?           @unique
+  clientKeyHash     String?
+  customerId        String
+  customer          Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  customerName      String // snapshot
+  customerEmail     String // snapshot
+  customerPhone     String?
+  productId         String
+  product           Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productName       String // snapshot
+  packId            String? // pack provisionné (ressources/apps)
+  refunds           Refund[] // GO Q9 — remboursements liés à ce paiement
+  status            OrderStatus       @default(PENDING_PAYMENT)
+  billingCycle      BillingCycle      @default(ONETIME)
+  currency          String            @default("USD")
+  taxRatePercent    Decimal           @default(0) @db.Decimal(7, 4) // taux appliqué (snapshot)
+  amountHtCents     Int // total HT (produit + options + suppléments)
+  taxAmountCents    Int
+  amountTtcCents    Int // total TTC
+  domainType        OrderDomainType   @default(NONE)
+  domainValue       String? // domaine saisi / fqdn choisi
+  domainStatus      OrderDomainStatus @default(NONE)
+  // Sous-domaine CHOSI par le client au checkout (Plan Gratuit / produits avec
+  // sous-domaine) : passé en `requested` à l'allocation Cloudflare par le
+  // provisioning (actionConfigureDns). Null = sous-domaine auto-généré.
+  requestedSubdomain String?
+  // ── Phase 4 — Domaine racine (multi-domaines) ─────────────────────────────
+  // requestedDomainId = intention/choix explicit du client au checkout (racine
+  // hébergeant son sous-domaine). Nul quand aucun choix (résolution par défaut).
+  // effectiveDomainId = racine RÉELLEMENT résolue et FIGÉE au provisioning, AVANT
+  // toute allocation DNS : au retry, elle gagne toujours sur requestedDomainId et
+  // sur le défaut (aucune re-sélection de racine pendant une fenêtre de panne).
+  // Voir CloudflareService.resolveEffectiveRoot + ADR Phase 4.
+  requestedDomainId String?
+  requestedDomain   Domain? @relation("OrderRequestedDomain", fields: [requestedDomainId], references: [id], onDelete: SetNull)
+  effectiveDomainId String?
+  effectiveDomain   Domain? @relation("OrderEffectiveDomain", fields: [effectiveDomainId], references: [id], onDelete: SetNull)
+  paymentMethodId   String?
+  paymentMethod     PaymentMethod?    @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
+  paymentMethodName String? // snapshot
+  walletTransactionId String?         @unique // trace du règlement par wallet
+  optionsSnapshot   Json? // options configurables choisies (label + supplément)
+  addonsSnapshot    Json? // suppléments retenus (label + prix)
+  nextBillingDate   DateTime? // prochaine échéance (cycle récurrent)
+  autoRenew         Boolean           @default(false)
+  // Q-A (GO item 4) — consentement EXPLICITE au prélèvement automatique :
+  // enregistré au checkout (case dédiée) ou par opt-in client, JAMAIS forcé.
+  // `null` = aucun consentement → aucun prélèvement automatique, jamais.
+  // La révocation = `autoRenew=false` (le consentement historique reste daté).
+  renewalConsentAt  DateTime?
+  // V1 (M4) — acceptation des conditions générales de vente : horodatage +
+  // version du texte accepté (TERMS_VERSION côté API). Preuve de
+  // consentement liée à la commande ; les commandes antérieures à la V1
+  // restent `null` (aucun consentement collecté avant ce champ).
+  termsAcceptedAt   DateTime?
+  termsVersion      String?
+  renewsOrderId     String?           @unique // commande mère renouvelée
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  statusHistory OrderStatusHistory[]
+  invoice       Invoice?
+  provisioningLogs ProvisioningLog[]
+  // Back-relation : l'abonnement créé/upgradé par cette commande (modèle
+  // order-driven). Le FK vit sur Subscription.orderId (1:1, où l'abonnement
+  // référence toujours sa dernière commande).
+  subscription Subscription?
+  // Fix critique prod (2026-09-14) — une commande store livre sa propre app
+  // (row Deployment `orderId` @unique) : plusieurs commandes du même produit
+  // = plusieurs apps visibles, sans écrasement de la commande précédente.
+  deployments   Deployment[]
+  // Services hébergement nés de CETTE commande (17B.4F-B1) — relation inverse
+  // uniquement (1:1 porté par HostingService.orderId) : aucun Order existant
+  // n'est transformé, aucun workflow de commande n'est modifié.
+  hostingServices HostingService[]
+  // 17B.4F-C3 — tracking de provisioning C3 : relation inverse UNIQUEMENT
+  // (1:1 porté par OrderProvisioningTracking.orderId). AUCUNE colonne ajoutée
+  // à "Order" : la table dédiée est créée par migration additive, OFF sans
+  // C1/C3 reste totalement opérationnel (aucune jointure n'est utilisée par le
+  // parcours legacy — résolution par probe live de la table dédiée).
+  provisioningTracking OrderProvisioningTracking?
+
+  @@index([customerId])
+  @@index([status])
+  @@index([productId])
+  @@index([idempotencyBase])
+}
+
+// ── Historique des statuts d'une commande ──────────────────────────────────
+model OrderStatusHistory {
+  id          String      @id @default(cuid())
+  orderId     String
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status      OrderStatus
+  note        String?
+  actorId     String?
+  actorEmail  String?
+  createdAt   DateTime    @default(now())
+
+  @@index([orderId])
+}
+
+// ── Facture (Invoice) ──────────────────────────────────────────────────────
+// Une facture par commande payée (+ factures récurrentes / ad hoc admin).
+// `number` numérotation séquentielle (« YYYY-<seq> », compteur BillingSetting).
+// Lignes DÉTAILLÉES (InvoiceLine) : produit + options + suppléments, chacun avec
+// son prix HT/taxe. `walletTransactionId` trace le règlement par wallet.
+// `creditNoteOfId` : avoir (partiel/total) qui recrédite le wallet client.
+model Invoice {
+  id                        String        @id @default(cuid())
+  number                    String        @unique // ex "2026-0003"
+  orderId                   String?       @unique // ≥ 1 facture par commande
+  order                     Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  customerId                String
+  customer                  Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  status                    InvoiceStatus @default(UNPAID)
+  currency                  String        @default("USD")
+  taxRatePercent            Decimal       @default(0) @db.Decimal(7, 4)
+  amountHtCents             Int
+  taxAmountCents            Int
+  amountTtcCents            Int
+  issuedAt                  DateTime      @default(now())
+  dueDate                   DateTime?
+  // P8 (lot D2 - dunning) : rappel d'impayé envoyé UNE fois (null = jamais
+  // rappelée) - idempotence du passage « relance » du scheduler de facturation.
+  dunningRemindedAt         DateTime?
+  paidAt                    DateTime?
+  walletTransactionId       String?       @unique // trace du règlement
+  // Q-A (GO item 4) — chaque échéance est LIEE à son abonnement : la facture
+  // porte l'abonnement qu'elle facture (null sur les lignes anciennes →
+  // résolution par chaîne renewsOrderId). Jamais « dernier abonnement actif ».
+  subscriptionId            String?
+  subscription              Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  pdfPath                   String? // PDF généré (STOCKÉ HORS répertoire public, téléchargeable)
+  // GO Q8 — politique explicite du statut de paiement sur le PDF : le fichier
+  // courant est rendu avec le statut ACTUEL de la facture ; il est re-généré
+  // dès que `status` change (les données d'émission, elles, restent figées).
+  pdfRenderedStatus         String?
+  creditNoteOfId            String? // GO P5 : PLUSIEURS avoirs possibles sur cette facture (pièces distinctes, jamais augmentées)
+  creditNoteOf              Invoice?      @relation("CreditNote", fields: [creditNoteOfId], references: [id], onDelete: SetNull)
+  legalMentionsSnapshot     Json? // mentions légales au moment de l'émission
+  billingAddress            Json? // adresse facturation (snapshot)
+
+  lines        InvoiceLine[]
+  creditNotes  Invoice[] @relation("CreditNote")
+  // GO Q9 — remboursements : cette facture est le paiement d'origine qu'un
+  // remboursement vise (refundsAsOrigin) / l'avoir émis porte le lien sortant
+  // (refundsAsCreditNote). Le lien strict reste `creditNoteOfId`.
+  refundsAsOrigin     Refund[] @relation("RefundOrigin")
+  refundsAsCreditNote Refund[] @relation("RefundCreditNote")
+
+  @@index([customerId])
+  @@index([status])
+  @@index([subscriptionId])
+  @@index([creditNoteOfId])
+}
+
+model InvoiceLine {
+  id              String          @id @default(cuid())
+  invoiceId       String
+  invoice         Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  kind            InvoiceLineKind
+  label           String
+  qty             Int             @default(1)
+  unitPriceHtCents Int
+  taxRatePercent  Decimal         @default(0) @db.Decimal(7, 4)
+  taxAmountCents  Int
+  totalTtcCents   Int
+  sortOrder       Int             @default(0)
+  // GO P5 — ligne source recréditée par cette pièce de crédit : le lien
+  // direct permet de calculer les restes fiscaux EXACTS par ligne.
+  sourceLineId    String?
+
+  @@index([invoiceId])
+  @@index([sourceLineId])
+}
+
+// ── Logs de provisioning d'une commande ────────────────────────────────────
+model ProvisioningLog {
+  id        String                 @id @default(cuid())
+  orderId   String
+  order     Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  step      String // ex "create_app", "create_subdomain", "ssl", "send_email"
+  status    ProvisioningStepStatus @default(PENDING)
+  message   String?
+  createdAt DateTime               @default(now())
+
+  @@index([orderId])
+}
+
+// ── 17B.4F-C3 — tracking de provisioning des commandes C3 ───────────────────
+// Table DÉDIÉE (additive, AUCUNE colonne ajoutée à "Order") portant l'intention
+// de provisioning FIGÉE au checkout + le claim/lease du worker de provisioning :
+//  • `intent`      : payload de réservation figé (ReservationPayload) — source
+//                    unique de l'empreinte `store:v1:<orderId>` (rejeu) ;
+//  • `claimToken`  : jeton du worker qui détient le claim de la commande
+//                    (contrôle d'identité sur CHAQUE écriture métier du
+//                    parcours C3, dans la MÊME transaction que l'écriture) ;
+//  • `leaseUntil`  : expiration du lease du claim (contrôle SÉPARÉ de
+//                    l'identité : expiration → renouvellement CAS, JAMAIS de
+//                    takeover, même lease expirée).
+// Présence de LIGNE = commande C3 : sous OFF elle impose un refus explicite
+// (jamais de repli legacy) ; sous ON, absence de ligne = ancien achat (legacy
+// sécurisé par capability C1+C3). Jamais supprimée : l'état est restauré
+// depuis Order/Allocation/Deployment (aucun oubli d'état sur supression).
+model OrderProvisioningTracking {
+  orderId    String    @id
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  intent     Json
+  leaseUntil DateTime?
+  claimToken String?
+  createdAt  DateTime  @default(now())
+}
+
+// ── Paramètres globaux de facturation (SINGLETON, pattern MailSetting) ─────
+// Devise, mentions légales de la société, séquence de numérotation des
+// factures, délais du dunning progressif (rappel J-3, J-0, suspension J+X).
+// Une ligne créée paresseusement (firstOrCreate) aux défauts ci-dessous.
+model BillingSetting {
+  id                  String   @id @default(cuid())
+  currency            String   @default("USD")
+  companyName         String   @default("")
+  companyAddress      String?
+  companyTaxId        String? // n° TVA/SIREN… (affiché sur la facture si renseigné)
+  companyEmail        String?
+  legalMentions       Json? // mentions complémentaires (lignes de pied de facture)
+  invoiceSequence     Int      @default(1) // prochain n° — format « YYYY-<seq> »
+  invoiceDueDays      Int      @default(14) // échéance de paiement (D1) — jours après émission
+  dunningReminderDays Int      @default(3) // rappel avant échéance J-3
+  dunningGraceDays    Int      @default(14) // délai avant suspension (J+14)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+// ── 17B.4F-C4 — tables dédiées du protocole de reprise sûre ──────────────────
+// 5 tables STRICTEMENT ADDITIVES, SANS relation/FK vers C1/C3 (décision
+// figée) : aucune colonne n'est ajoutée à "HostingServiceAllocation" ni à
+// "OrderProvisioningTracking". Le protocole s'appuie sur des identifiants
+// copiés (allocationId/orderId en TEXT), jamais sur des clés étrangères.
+//
+//   • C4ProviderAttempt  : suivi DURABLE d'une tentative provider (dispatch →
+//     retour), avec identité de tentative (holder + targetIntentHash) et
+//     outcome terminal immuable (jamais global « SETTLED » : l'incertitude est
+//     par ressource/tentative).
+//   • C4Takeover         : premier dispatch du périmètre (CREATE/CONFIGURE) —
+//     doit être committé AVANT le 1er appel réseau.
+//   • C4StopRequest      : marqueur d'arrêt (annulation/terminaison) opposable
+//     à tout nouveau dispatch ; jamais effacé par un changement de flag.
+//   • C4ReleaseEvidence  : preuve DURABLE structurée de libération (unique par
+//     allocation — une seule libération locale, H5).
+//   • C4ReadinessProof   : preuve positive identity-bound du finalize (cible
+//     exacte provider/serveur, jamais un booléen, jamais le HTTP du FQDN).
+
+enum C4AttemptNature {
+  CREATE
+  CONFIGURE
+  DELETE
+  READ
+}
+
+enum C4AttemptPhase {
+  DISPATCHED
+  RETURNED
+}
+
+enum C4AttemptOutcome {
+  SUCCESS
+  REFUSED
+  DELETED
+  ABSENT
+  FAILED_RETRYABLE
+  PERMANENT_FAILURE
+  PRESENT
+  UNAVAILABLE
+  UNKNOWN
+}
+
+enum C4ScopeType {
+  ORDER
+  SERVICE
+  ALLOCATION
+  DEPLOYMENT
+}
+
+model C4ProviderAttempt {
+  id                  String              @id @default(cuid())
+  nature              C4AttemptNature
+  phase               C4AttemptPhase      @default(DISPATCHED)
+  scopeType           C4ScopeType
+  scopeId             String
+  allocationId        String?
+  orderId             String?
+  holder              String
+  targetIntent        Json?
+  targetIntentHash    String?
+  outcome             C4AttemptOutcome?
+  returnedIdentifiers Json?
+  dispatchedAt        DateTime            @default(now())
+  returnedAt          DateTime?
+
+  @@index([orderId])
+  @@index([allocationId, nature])
+  @@index([scopeType, scopeId])
+}
+
+model C4Takeover {
+  id           String       @id @default(cuid())
+  scopeType    C4ScopeType
+  scopeId      String
+  targetIntent Json?
+  takenAt      DateTime     @default(now())
+
+  @@unique([scopeType, scopeId])
+}
+
+model C4StopRequest {
+  id        String      @id @default(cuid())
+  scopeType C4ScopeType
+  scopeId   String
+  reason    String?
+  actorId   String?
+  createdAt DateTime    @default(now())
+
+  @@unique([scopeType, scopeId])
+}
+
+model C4ReleaseEvidence {
+  id            String    @id @default(cuid())
+  allocationId  String    @unique
+  orderId       String?
+  ownerUserId   String?
+  appIdentifier String?
+  dnsIdentifier String?
+  appOutcome    String?
+  dnsOutcome    String?
+  attemptIds    Json?
+  details       Json?
+  releasedAt    DateTime  @default(now())
+}
+
+model C4ReadinessProof {
+  id            String   @id @default(cuid())
+  orderId       String   @unique
+  deploymentId  String
+  coolifyUuid   String
+  serverId      String?
+  providerStatus String?
+  evidence      Json
+  observedAt    DateTime @default(now())
+}
+
+// ── Q6 (GO item 6) — verrou de passe MULTI-PROCESSUS des sweeps ────────────
+// Le booléen `running` local n'est qu'une passe rapide ; l'exclusion réelle
+// entre processus (plusieurs instances API/worker) est une row CAS en base
+// (lease à expiration : un porteur libère la passe au plus tard après le TTL).
+// Les invariants métier restent garantis par les CAS par ligne (expiration,
+// dunning, suspension, création de renouvellement, clé wallet), jamais par ce
+// booléen. Additive, sans relation — compatibilité des bases pré-socle.
+model SweepLease {
+  name      String   @id
+  holder    String
+  expiresAt DateTime
+}

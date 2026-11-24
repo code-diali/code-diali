@@ -1,0 +1,248 @@
+# Code Diali — jobs ops PROTÉGÉS : migrate / backup / restore (GO V4, durci GO V5).
+#
+# SÉPARATION RUNTIME / OPS :
+# - Ce fichier n'est JAMAIS lu par Coolify (Coolify ne charge que
+#   deploy/docker-compose.yml) — il peut donc conserver les gardes STRICTES
+#   ${VAR:?} que le validateur Coolify 4.4.6 refuse dans le fichier runtime.
+# - Il s'ajoute TOUJOURS au runtime, jamais seul, TOUJOURS avec --no-deps
+#   (voir deploy/scripts/ops.sh) :
+#     deploy/scripts/ops.sh <migrate|backup|restore|check-gates|seed-admin> [args]
+#
+# CHEMIN OPS NON RÉCONCILIANT (GO V5 §2) :
+# - Aucun depends_on ici : le lancement passe obligatoirement par
+#   `docker compose run --no-deps` → compose ne crée/recrée/redémarre JAMAIS
+#   db/api/web/preflight (incident N2 impossible par construction, quel que
+#   soit le propriétaire des conteneurs live).
+# - Réseau UNIQUE `opslink` = EXTERNE `${OPS_NETWORK}` : le conteneur ops
+#   rejoint le réseau OÙ VIT db réellement (réseau du panel, jamais créé ni
+#   étiqueté par compose — external: true) ; il n'utilise pas le réseau
+#   implicite du projet. `OPS_NETWORK` est exigé par preflight.sh --ops
+#   AVANT toute commande compose.
+# - Vérification LIVE (lecture seule) avant lancement :
+#   deploy/scripts/ops-live-check.sh (projet/réseau/volumes/identité db).
+# - check-gates et seed-admin (définis dans le runtime) sont surchargés ci
+#   -dessous UNIQUEMENT pour leur joindre aussi opslink (ancres YAML non
+#   transmissibles entre fichiers : leur env reste celui du runtime).
+#
+# AUCUN ${VAR:-/nonexistent} ICI : un répertoire hôte absent ou invalide est
+# refusé par preflight.sh --ops + paths.sh (via ops.sh, avant docker) — docker
+# ne crée jamais de dossier parasite. ops.sh exporte les chemins
+# CANONICALISÉS : ce qui est monté EST le chemin validé.
+#
+# Profil "ops" conservé : un simple "docker compose up" ne lance jamais ces
+# jobs. `docker compose run --rm <service>` les cible malgré le profil.
+
+networks:
+  # Réseau EXTERNE unique des jobs ops — jamais créé/validé/étiqueté par
+  # compose (le réseau live est géré par le panel ou dédié aux tests isolés).
+  opslink:
+    name: ${OPS_NETWORK:?OPS_NETWORK obligatoire — réseau docker externe où vit la base}
+    external: true
+
+services:
+  # Surcharges de services runtime : même service, réseau ops ajouté.
+  # (Le merge compose conserve depends_on/env/build du fichier runtime ;
+  #  --no-deps empêche compose de suivre depends_on au lancement.)
+  # ---- E6 : jobs ops SANS privilège root (E3–E5) --------------------------
+  # Ces jobs n'écrivent QUE dans la base, ou ne font qu'un contrôle
+  # (env + lecture DB) : root n'est donc pas nécessaire. Ils s'exécutent en
+  # uid/gid 1000:1000 (compte `node` de l'image) avec cap_drop: ALL — même
+  # contrainte que l'API (E4) — et no-new-privileges (aucune escalade).
+  # HOME est forcé à /home/node (inscriptible par uid 1000) pour npm/npx.
+  # Le one-shot `preflight` du runtime est surchargé ICI pour la seule chaîne
+  # OPS : docker-compose.ops.yml n'est JAMAIS lu par Coolify. Le chemin
+  # RUNTIME conserve sa définition d'origine : modifier le fichier runtime
+  # au-delà de l'init `volumes-init` est hors périmètre de modification E6.
+  check-gates:
+    networks: [opslink]
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HOME: /home/node
+  seed-admin:
+    networks: [opslink]
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HOME: /home/node
+  preflight:
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HOME: /home/node
+
+  # Migration protégée (identité SQL + sauvegarde préalable) :
+  #   ./scripts/ops.sh migrate
+  migrate:
+    profiles: ["ops"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    networks: [opslink]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL_OPS:?DATABASE_URL_OPS obligatoire}
+      EXPECTED_DB_HOST: ${EXPECTED_DB_HOST:?EXPECTED_DB_HOST obligatoire}
+      EXPECTED_DB_PORT: ${EXPECTED_DB_PORT:-5432}
+      EXPECTED_DB_NAME: ${EXPECTED_DB_NAME:?EXPECTED_DB_NAME obligatoire}
+      BACKUP_DIR: /backups
+    # ---- E6 : privilèges limités au job ----
+    # root (uid 0) RÉELLEMENT NÉCESSAIRE : le dump pré-migration est écrit
+    # dans BACKUP_HOST_DIR, dossier HÔTE en mode 700 appartenant à
+    # l'utilisateur installateur (install.sh) — un uid 1000 ne peut pas y
+    # écrire. cap_drop: ALL retire toutes les capabilities ; seule
+    # CAP_DAC_OVERRIDE est rendue (contournement des contrôles de mode).
+    # Aucun CHOWN ici : ce job ne change aucun propriétaire.
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${BACKUP_HOST_DIR:?BACKUP_HOST_DIR obligatoire}:/backups
+    entrypoint: ["bash", "/opt/code-diali/scripts/migrate-guarded.sh"]
+
+  # Sauvegarde (destination persistante = BACKUP_HOST_DIR sur l'hôte, montée
+  # en /backups — le conteneur éphémère du job peut être supprimé, les dumps
+  # restent sur l'hôte) :
+  #   ./scripts/ops.sh backup
+  backup:
+    profiles: ["ops"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    networks: [opslink]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL_OPS:?DATABASE_URL_OPS obligatoire}
+      BACKUP_DIR: /backups
+      STORAGE_DIR: /repo/apps/api/storage
+      BRANDING_DIR: /repo/apps/api/public/branding
+      REQUIRE_VOLUME_MOUNTS: "1"
+    # ---- E6 : privilèges limités au job + volumes applicatifs en LECTURE SEULE
+    # root RÉELLEMENT NÉCESSAIRE : (1) écriture dans BACKUP_HOST_DIR (dossier
+    # hôte 700, uid propriétaire arbitraire) ; (2) capture fidèle de
+    # l'ownership NUMÉRIQUE des fichiers applicatifs (1000:1000 après E4) ;
+    # (3) lecture de tous les fichiers quel que soit leur mode.
+    # Les volumes cdiali-storage / cdiali-branding ne sont QUE LUS par
+    # backup.sh (find + tar) : ils passent en LECTURE SEULE (:ro) — le job
+    # perd tout droit d'ÉCRITURE sur les données applicatives.
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${BACKUP_HOST_DIR:?BACKUP_HOST_DIR obligatoire}:/backups
+      - cdiali-storage:/repo/apps/api/storage:ro
+      - cdiali-branding:/repo/apps/api/public/branding:ro
+    entrypoint: ["bash", "/opt/code-diali/scripts/backup.sh"]
+
+  # Restauration isolée — N'EST PAS montée sur les volumes de l'app courante :
+  # les fichiers restaurés vont dans RESTORE_HOST_DIR (dossier hôte dédié) ;
+  # la base cible doit être NEUVE (EXPECTED_DB_NAME_RESTORE). La recopie vers
+  # les volumes live = procédure manuelle documentée, hors de ce job.
+  #
+  # COMMANDE CANONIQUE (URL via env, jamais dans les arguments visibles) :
+  #   RESTORE_MANIFEST=/restore/SHA256SUMS-XXX.txt \
+  #   ./scripts/ops.sh restore \
+  #     /restore/db-XXX.dump ENV /restore/files-XXX.tar.gz /restore-out/target
+  #
+  # - "ENV" en 2e position = utiliser DATABASE_URL de l'environnement (ici
+  #   DATABASE_URL_RESTORE injecté ci-dessous) — le secret n'apparaît jamais
+  #   dans les arguments de la commande.
+  #   (Le placeholder "-" n'est PAS utilisable avec docker compose run, qui
+  #   l'interprète comme un flag ; "ENV" est le placeholder canonique.)
+  # - RESTORE_MANIFEST est transmis au conteneur via le pass-through
+  #   ci-dessous (host env → container env) — valeur par défaut venue du
+  #   .env, surchargée par le préfixe de la commande.
+  # - Les sauvegardes sources (/restore) sont montées en LECTURE SEULE (:ro).
+  # - Les sorties (/restore-out) : dumps pré-restauration + fichiers restaurés
+  #   — montées durablement, survivent à la suppression du conteneur éphémère.
+  restore:
+    profiles: ["ops"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    networks: [opslink]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL_RESTORE:?DATABASE_URL_RESTORE obligatoire}
+      EXPECTED_DB_HOST: ${EXPECTED_DB_HOST:?EXPECTED_DB_HOST obligatoire}
+      EXPECTED_DB_PORT: ${EXPECTED_DB_PORT:-5432}
+      EXPECTED_DB_NAME: ${EXPECTED_DB_NAME_RESTORE:?EXPECTED_DB_NAME_RESTORE obligatoire}
+      # Pass-through RESTORE_MANIFEST : valeur par défaut du .env, surchargée
+      # par l'opérateur en ligne. Le contrôle d'existence appartient à
+      # preflight.sh --ops (hôte) et à restore.sh (conteneur, avant écriture).
+      RESTORE_MANIFEST: ${RESTORE_MANIFEST:-}
+      # Dumps pré-restauration écrits dans /restore-out (monté durablement).
+      BACKUP_DIR: /restore-out
+    # ---- E6 : privilèges limités au job ----
+    # root RÉELLEMENT NÉCESSAIRE : (1) écriture dans RESTORE_HOST_DIR (dossier
+    # hôte 700) ; (2) NORMALISATION d'ownership des fichiers restaurés en
+    # 1000:1000 (CAP_CHOWN) — sans elle, l'extraction en root (--no-same-
+    # owner) laisserait des fichiers root:root 0600, INCOMPATIBLES avec l'API
+    # uid 1000 (E4) ; (3) chmod des fichiers restaurés (CAP_FOWNER).
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Sauvegardes sources (dump + archive + manifeste) — LECTURE SEULE.
+      - ${RESTORE_HOST_DIR:?RESTORE_HOST_DIR obligatoire}:/restore:ro
+      # Sorties de restauration (dumps pré-restauration + fichiers restaurés)
+      # — ECRITURE, persistantes sur l'hôte après rm du conteneur éphémère.
+      # Jamais monté sur les volumes de l'app courante.
+      - ${RESTORE_HOST_DIR:?RESTORE_HOST_DIR obligatoire}:/restore-out
+    entrypoint: ["bash", "/opt/code-diali/scripts/restore.sh"]
+
+  # Seed payment-only — job EXPLICITE, réservé à une base de test.
+  # Ce service n'existe QUE dans le compose ops protégé : il n'est jamais
+  # visible par le compose runtime/Coolify et ne démarre jamais implicitement.
+  # L'opt-in et le nom exact de base sont obligatoires; le script refuse en
+  # plus toute base dont le nom n'est pas manifestement un environnement test.
+  #   ./scripts/ops.sh seed-payments \
+  #     -e PAYMENT_SEED_ALLOW_TEST_METHODS=true \
+  #     -e PAYMENT_SEED_EXPECTED_DATABASE=cdiali_test
+  seed-payments:
+    profiles: ["ops"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    networks: [opslink]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL_OPS:?DATABASE_URL_OPS obligatoire}
+      PAYMENT_SEED_ALLOW_TEST_METHODS: ${PAYMENT_SEED_ALLOW_TEST_METHODS:?PAYMENT_SEED_ALLOW_TEST_METHODS=true obligatoire}
+      PAYMENT_SEED_EXPECTED_DATABASE: ${PAYMENT_SEED_EXPECTED_DATABASE:?PAYMENT_SEED_EXPECTED_DATABASE obligatoire}
+      HOME: /home/node
+    # ---- E6 : aucun privilège root requis ----
+    # Écriture limitée à la base (PaymentMethod, modes absents seuls).
+    # uid/gid 1000:1000 + cap_drop: ALL, comme l'API (E4).
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    working_dir: /repo/apps/api
+    entrypoint: ["node", "dist/prisma/seed-payments.js"]

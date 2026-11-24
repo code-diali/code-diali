@@ -1,0 +1,3 @@
+# Les scripts shell sont exécutés dans les images Linux : LF obligatoire.
+# Neutralise core.autocrlf=true sur les checkouts Windows.
+*.sh text eol=lf
