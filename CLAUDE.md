@@ -6,7 +6,7 @@ clients**. À relire à chaque session avant de raisonner sur « la prod », les
 l'installation.
 
 > **Statut Phase 17 —** Limites RAM/CPU par pack + quota par pack : **terminée** (code + tests 43/43).
-> Détail ligne par ligne : voir `memory/architecture.md` → section « Phase 17 (3a→3d) ».
+> Détail ligne par ligne : voir `DECISIONS.md` (Phase 17) et `TASKS.md`.
 
 ## 1. Ce repo = la plateforme, pas une app client
 Le code de ce repo est la plateforme (backend API NestJS + frontend) qui permet à des **clients**
@@ -47,13 +47,13 @@ Coolify qui hébergent les apps clients. La base Postgres de la plateforme vivra
 Les opérations de déploiement/redéploiement d'apps passent **par l'API du panneau via le chemin de
 code de la plateforme** (`PanelTransport.deployApp` / `createGitApp` / `applyAppLimits`…), **jamais**
 par l'interface web du panneau ni par des commandes Docker « à la main ». Coolify reste invisible.
-Voir aussi la mémoire [[architecture]].
+Voir aussi `PROJECT_CONTEXT.md` et `DECISIONS.md`.
 
 ### Rappel — avant toute mise en prod réelle (fin de projet)
 Le **test d'installation réelle de la plateforme** (déployer LA plateforme comme une app packagée,
 migrations hors contexte local, env de prod) est **volontairement repoussé à la fin du
 développement**. N'exécuter ce déploiement de bout en bout **qu'en fin de projet**, avec la checklist
-de la mémoire [[architecture]] : ① projet Coolify isolé / VPS dédié **séparé** des apps clients ;
+`docs/CHECKLIST-PRODUCTION.md` : ① projet Coolify isolé / VPS dédié **séparé** des apps clients ;
 ② base Postgres **neuve** pour la plateforme (jamais les bases clientes) ; ③ déployer via son propre
 chemin de code API puis valider démarrage+migrations+santé ; ④ **ensuite seulement** tester
 l'installateur web (PG host/user/password) et la commande serveur-vierge (pas encore développés).

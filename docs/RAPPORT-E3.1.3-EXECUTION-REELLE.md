@@ -73,7 +73,7 @@ Aucun double credit (2 lignes uniques, 1000 + 4200 = 5200 = solde). orders=0 (au
 
 ## C5 - Echec reel de creation d app : cause racine identifiee
 
-Etat reel : Order cmwb5ali500fzpe01via36s50 PAID -> PROVISIONING ; solde debite (0) ; PROJET CLIENT B CREE AUTOMATIQUEMENT (code-cmwavwdru00dkpe01k53dyiec -> projet Coolify msdhchgm0uslrakrzoxarhxr).
+Etat reel : Order cmwb5ali500fzpe01via36s50 PAID -> PROVISIONING ; solde debite (0) ; PROJET CLIENT B CREE AUTOMATIQUEMENT (code-cmwavwdru00dkpe01k53dyiec -> projet Coolify plchprj03000000000000000).
 
 Echec : step create_app FAILED — Coolify API HTTP 422 : publish_directory format invalide (valeur . refusee par Coolify 4.7.3 ; le connecteur a transmis exactement la config produit).
 

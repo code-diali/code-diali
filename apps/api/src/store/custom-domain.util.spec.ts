@@ -94,16 +94,16 @@ describe('custom-domain.util — VALIDATION LDH stricte', () => {
 
 describe('custom-domain.util — RACINES DE LA PLATEFORME', () => {
   it('la racine elle-même et ses sous-domaines appartiennent à la plateforme', () => {
-    expect(isWithinPlatformRoot('codediali.com', 'codediali.com')).toBe(true);
-    expect(isWithinPlatformRoot('mon-app.codediali.com', 'codediali.com')).toBe(true);
-    expect(isWithinPlatformRoot('MON-APP.CODEDIALI.COM.', 'codediali.com')).toBe(true);
+    expect(isWithinPlatformRoot('example.test', 'example.test')).toBe(true);
+    expect(isWithinPlatformRoot('mon-app.example.test', 'example.test')).toBe(true);
+    expect(isWithinPlatformRoot('MON-APP.EXAMPLE.TEST.', 'example.test')).toBe(true);
   });
 
   it('un domaine extérieur (ou un simple suffixe) n’appartient PAS à la plateforme', () => {
-    expect(isWithinPlatformRoot('mon-site.fr', 'codediali.com')).toBe(false);
-    expect(isWithinPlatformRoot('notcodediali.com', 'codediali.com')).toBe(false);
+    expect(isWithinPlatformRoot('mon-site.fr', 'example.test')).toBe(false);
+    expect(isWithinPlatformRoot('notexample.test', 'example.test')).toBe(false);
     expect(isWithinPlatformRoot('mon-site.fr', '')).toBe(false);
-    expect(isWithinPlatformRoot('', 'codediali.com')).toBe(false);
+    expect(isWithinPlatformRoot('', 'example.test')).toBe(false);
   });
 });
 

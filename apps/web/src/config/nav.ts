@@ -46,6 +46,7 @@ export const ADMIN_NAV: NavSection[] = [
       { label: "Journal d'audit", href: '/manager/journal', icon: IconFileText },
       { label: 'Monitoring projets', href: '/manager/monitoring', icon: IconChartBar },
       { label: 'Réconciliation', href: '/manager/reconciliation', icon: IconRefresh },
+      { label: 'Ports & proxy public', href: '/manager/ports', icon: IconServer },
       { label: 'Apparence', href: '/manager/apparence', icon: IconBrush },
     ],
   },

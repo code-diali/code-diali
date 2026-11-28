@@ -56,6 +56,18 @@ describe('checkout C3 (17B.4F-C3) + confirmation de paiement', () => {
       maxApps: 3,
       status: 'ACTIVE',
       deploymentModuleId: 'mod1',
+      // A4 — chaîne d'hébergement COMPLÈTE (pack → module de déploiement →
+      // serveur COOLIFY configuré) : sans elle, le garde de provisionnabilité
+      // refuse la commande en 409 (avant toute transaction).
+      deploymentModule: {
+        id: 'mod1',
+        server: {
+          id: 'srv1',
+          panelProvider: 'COOLIFY',
+          apiBaseUrl: 'https://coolify.exemple/api/v1',
+          apiTokenEnc: 'enc:jeton-de-test',
+        },
+      },
     },
   };
 
@@ -309,7 +321,11 @@ describe('checkout C3 (17B.4F-C3) + confirmation de paiement', () => {
     expect(tx.orderProvisioningTracking.create).not.toHaveBeenCalled();
     expect(tx.hostingService.create).not.toHaveBeenCalled();
     expect(tx.subscription.create).not.toHaveBeenCalled();
-    expect(prisma.product.findUnique).not.toHaveBeenCalled(); // pas de catalogue C3
+    // A4 — le catalogue produit est désormais lu dans les DEUX modes (le garde
+    // de provisionnabilité s'applique à TOUS les produits, pack ou non) : en
+    // revanche, sous OFF, AUCUNE écriture C3 (tracking / hosting service /
+    // abonnement) et AUCUN appel de capability ne sont déclenchés.
+    expect(prisma.product.findUnique).toHaveBeenCalled();
     expect(provisioning().provisionOrder).not.toHaveBeenCalled(); // après confirmation
     expect(tx.invoice.create.mock.calls[0][0].data.status).toBe('UNPAID');
   });

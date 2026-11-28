@@ -212,7 +212,7 @@ describe('ProvisioningService — INVARIANT de NON-SUBSTITUTION du domaine clien
     // le service doit REFUSER et conserver le domaine choisi par le client.
     (
       service as unknown as { actionConfigureDns: (ctx: unknown) => Promise<unknown> }
-    ).actionConfigureDns = jest.fn().mockResolvedValue({ fqdn: 'autre.codediali.com' });
+    ).actionConfigureDns = jest.fn().mockResolvedValue({ fqdn: 'autre.example.test' });
 
     await service.provisionOrder('ord1');
 
@@ -222,7 +222,7 @@ describe('ProvisioningService — INVARIANT de NON-SUBSTITUTION du domaine clien
         resourceId: 'ord1',
         details: expect.objectContaining({
           kept: 'mon-site.fr',
-          refused: 'autre.codediali.com',
+          refused: 'autre.example.test',
         }),
       }),
     );

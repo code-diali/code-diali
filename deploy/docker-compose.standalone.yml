@@ -1,0 +1,190 @@
+# Code Diali — OVERLAY « MODE AUTONOME » (serveur VPS dédié).
+#
+# ⚠️ CE FICHIER N'EST JAMAIS LU PAR COOLIFY.
+# Coolify ne charge QUE deploy/docker-compose.yml : le déploiement Coolify
+# reste identique (aucun port publié, aucun proxy autonome, aucun changement
+# de domaine/certificat). Ce fichier n'est utilisé QUE sur le VPS dédié :
+#
+#   docker compose -f docker-compose.yml -f docker-compose.standalone.yml \
+#     --profile standalone up -d --build
+#
+# GARDE-FOUS (défense en profondeur, 3 niveaux) :
+#  1. les services autonomes (cdiali-edge / cdiali-internal) sont dans le
+#     PROFIL « standalone » : un « docker compose up » sans --profile ne les
+#     démarre JAMAIS ;
+#  2. leur entrypoint refuse de démarrer si le marqueur POSITIF n'est pas
+#     confirmé : INSTALL_MODE=standalone ET fichier marqueur dont le contenu
+#     vaut exactement « standalone ». En cas d'ambiguïté : aucun port n'est
+#     ouvert, le service reste inerte (rien n'est inféré de l'absence) ;
+#  3. l'API elle-même refuse toute écriture de port hors mode autonome
+#     (HTTP 409) : la détection est faite côté API ET côté runtime.
+#
+# CHAÎNE DE PUBLICATION (le port public ne dépend PAS du port interne) :
+#   hôte :443/:80 ──► cdiali-edge (Caddy, TLS) ──► cdiali-internal :<PORT>
+#          ──► web:3000 ──► api:3001
+#   - :443 est le port PUBLIC (HTTPS) : il ne change jamais.
+#   - <PORT> est le port d'ÉCOUTE INTERNE (défaut 3443), configurable par
+#     l'admin depuis l'UI (/manager/ports) ; il n'est JAMAIS publié sur
+#     l'hôte (joignable uniquement dans le réseau Docker).
+#   - le basculement ne redémarre PAS l'API : sessions, cookies et
+#     redirections d'authentification restent valides.
+#
+# TRANSPORT DU BASCULEMENT (volume dédié `cdiali-proxy`, 4 fichiers
+# `key=value`) : internal-port.request (API→internal), internal-port.active
+# (internal : port réellement en écoute), internal-port.applied (edge : port
+# effectivement routé), internal-port.error (dernier échec).
+
+name: code-diali
+
+services:
+  # ---- API : détection de mode + transport du basculement ------------------
+  # Le service `api` reste IDENTIQUE à la version Coolify (mêmes vars, même
+  # image, même durcissement) : on ne lui ajoute que les variables de
+  # détection (INSTALL_MODE) et le montage du volume de transport.
+  api:
+    environment:
+      # POSITIF : `standalone` uniquement si le marqueur est confirmé (cf. API
+      # proxy.constants.ts). Absent/inconnu ⇒ `managed` (défaut SÛR).
+      INSTALL_MODE: ${INSTALL_MODE:-managed}
+      PROXY_STATE_DIR: /var/lib/code-diali/proxy
+      PROXY_MODE_MARKER: /etc/code-diali/state/install-mode
+      PROXY_INTERNAL_PORT: ${PROXY_INTERNAL_PORT:-3443}
+      PROXY_PUBLIC_PORT: "443"
+      PROXY_INTERNAL_HOST: cdiali-internal
+      PROXY_EDGE_HOST: cdiali-edge
+    volumes:
+      # Volume de transport du basculement (request/active/applied/error).
+      - cdiali-proxy:/var/lib/code-diali/proxy
+      # Marqueur d'installation (LECTURE SEULE, mounting hôte strict).
+      - ${STANDALONE_STATE_DIR:?STANDALONE_STATE_DIR obligatoire pour le mode autonome (répertoire hôte contenant install-mode)}:/etc/code-diali/state:ro
+    depends_on:
+      # Prépare le volume de transport (propriétaire 1000:1000 comme les
+      # autres volumes applicatifs) — one-shot, jamais un proxy.
+      # `required: false` : hors profil `standalone` ce job n'existe pas et
+      # l'overlay doit rester VALIDE (la stack Coolify n'instancie rien).
+      cdiali-proxy-init:
+        condition: service_completed_successfully
+        required: false
+
+  # ---- One-shot : droits du volume de transport (PAS un proxy) -------------
+  # Job d'initialisation (même schéma que `volumes-init` du fichier runtime) :
+  # chown du volume `cdiali-proxy` à 1000:1000 (l'API tourne en non-root) +
+  # création du répertoire de transport. AUCUN port, AUCUN proxy, AUCUN accès
+  # réseau : ce job ne peut pas publier quoi que ce soit.
+  cdiali-proxy-init:
+    build:
+      context: ..
+      dockerfile: deploy/docker/api.Dockerfile
+    restart: "no"
+    user: "0:0"
+    # Même profil que l'edge/internal : la stack Coolify n'instancie JAMAIS
+    # ce job (ni normalisation de volume, ni génération de certificat).
+    profiles: ["standalone"]
+    entrypoint: ["bash", "/opt/code-diali/scripts/proxy-volumes-init.sh"]
+    environment:
+      # Hôte public couvert par le certificat auto-signé du mode « internal ».
+      EDGE_HOST: ${EDGE_HOST:-localhost}
+      EDGE_SELF_CERT_DIR: /certs/generated
+    volumes:
+      - cdiali-proxy:/var/lib/code-diali/proxy
+      - cdiali-edge-certs:/certs/generated
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+
+  # ---- LISTENER INTERNE (port configurable, NON publié sur l'hôte) ---------
+  # Écoute le port interne (défaut 3443) et relaie vers web:3000. Le port
+  # d'écoute est modifiable À CHAUD (rechargement Caddy sans redémarrage du
+  # conteneur) : l'ancien port reste ouvert pendant la bascule.
+  cdiali-internal:
+    profiles: ["standalone"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_started
+    environment:
+      INSTALL_MODE: ${INSTALL_MODE:-managed}
+      PROXY_STATE_DIR: /var/lib/code-diali/proxy
+      PROXY_MODE_MARKER: /etc/code-diali/state/install-mode
+      PROXY_DEFAULT_INTERNAL_PORT: ${PROXY_INTERNAL_PORT:-3443}
+      WEB_UPSTREAM: web:3000
+    volumes:
+      - cdiali-proxy:/var/lib/code-diali/proxy
+      - ${STANDALONE_STATE_DIR:?STANDALONE_STATE_DIR obligatoire pour le mode autonome (répertoire hôte contenant install-mode)}:/etc/code-diali/state:ro
+      - ./standalone/internal-entrypoint.sh:/opt/code-diali/internal-entrypoint.sh:ro
+    # Le port d'écoute interne n'est JAMAIS publié sur l'hôte : il est
+    # joignable uniquement depuis le réseau Docker (edge -> internal).
+    expose:
+      - "${PROXY_INTERNAL_PORT:-3443}"
+    security_opt:
+      - no-new-privileges:true
+
+  # ---- EDGE PUBLIC (Caddy, TLS, :443 + :80) -------------------------------
+  # Point d'entrée public : HTTPS sur 443 (port PUBLIC, non configurable),
+  # redirection HTTP->HTTPS sur 80. Il relaie vers le port interne CONFIRMÉ.
+  cdiali-edge:
+    profiles: ["standalone"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_started
+      cdiali-internal:
+        condition: service_started
+      # Le certificat auto-signé du mode `internal` est produit par ce job
+      # one-shot : l'edge ne démarre qu'une fois le certificat disponible.
+      cdiali-proxy-init:
+        condition: service_completed_successfully
+    environment:
+      INSTALL_MODE: ${INSTALL_MODE:-managed}
+      PROXY_STATE_DIR: /var/lib/code-diali/proxy
+      PROXY_MODE_MARKER: /etc/code-diali/state/install-mode
+      PROXY_DEFAULT_INTERNAL_PORT: ${PROXY_INTERNAL_PORT:-3443}
+      PROXY_INTERNAL_HOST: cdiali-internal
+      # TLS : internal (auto-signé, IP seule) | acme (domaine) | custom
+      # (certificat fourni par l'opérateur dans ./standalone/certs).
+      EDGE_TLS_MODE: ${EDGE_TLS_MODE:-internal}
+      EDGE_HOSTNAME: ${EDGE_HOSTNAME:-}
+      # Hôte PUBLIC (nom de domaine ou IP) : Caddy en a besoin pour
+      # sélectionner/émettre le certificat (une IP nue ne peut pas obtenir de
+      # certificat PUBLIC, mais l'autorité interne en émet un).
+      EDGE_HOST: ${EDGE_HOST:-localhost}
+      EDGE_CERT_DIR: /certs/operator
+      EDGE_SELF_CERT_DIR: /certs/generated
+    ports:
+      # 443 = port PUBLIC HTTPS (le contrat de publication) ; 80 = redirection
+      # HTTP->HTTPS et défi ACME HTTP-01 (mode `acme`).
+      - "${EDGE_PUBLIC_PORT:-443}:443"
+      - "${EDGE_HTTP_PORT:-80}:80"
+    volumes:
+      - cdiali-proxy:/var/lib/code-diali/proxy
+      - ${STANDALONE_STATE_DIR:?STANDALONE_STATE_DIR obligatoire pour le mode autonome (répertoire hôte contenant install-mode)}:/etc/code-diali/state:ro
+      - ./standalone/edge-entrypoint.sh:/opt/code-diali/edge-entrypoint.sh:ro
+      # Certificat AUTO-SIGNÉ généré par le job d'initialisation (mode
+      # `internal`) : chargé explicitement par Caddy, donc servi aux clients
+      # qui n'envoient pas de SNI (connexion par IP).
+      - cdiali-edge-certs:/certs/generated:ro
+      # Certificats fournis par l'opérateur (mode `custom` uniquement).
+      # Les fichiers *.pem/*.key/*.crt sont ignorés par Git (.gitignore).
+      - ./standalone/certs:/certs/operator:ro
+      # Persistance des certificats (ACME / autorité interne Caddy).
+      - cdiali-edge-data:/data
+      - cdiali-edge-config:/config
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  # Volume de TRANSPORT du basculement (protocole de fichiers).
+  cdiali-proxy:
+  # Certificat auto-signé du mode TLS « internal » (généré par le job
+  # d'initialisation, chargé explicitement par Caddy).
+  cdiali-edge-certs:
+  # Persistance Caddy (certificats ACME, autorité interne).
+  cdiali-edge-data:
+  cdiali-edge-config:
+

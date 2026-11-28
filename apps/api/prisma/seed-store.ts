@@ -18,8 +18,39 @@ import {
   ProvisionAction,
 } from '@prisma/client';
 import { seedMissingPaymentMethods, STORE_PAYMENT_METHODS } from './payment-methods.seed';
+import { resolveDefaultRepoUrl } from '../src/config/default-repo-url';
+import {
+  DEPLOY_GITHUB_APP_APP_NAME,
+  DEPLOY_GITHUB_APP_BRANCH,
+  DEPLOY_GITHUB_APP_BUILD_PACK,
+  DEPLOY_GITHUB_APP_IS_STATIC,
+  DEPLOY_GITHUB_APP_KIND,
+  DEPLOY_GITHUB_APP_LEGACY_NAMES,
+  DEPLOY_GITHUB_APP_NAME,
+  DEPLOY_GITHUB_APP_PACK_NAME,
+  DEPLOY_GITHUB_APP_REPO_URL,
+  DEPLOY_GITHUB_APP_SHORT_DESCRIPTION,
+  DEPLOY_GITHUB_APP_SLUG,
+  DEPLOY_GITHUB_APP_SLOGON,
+  HOSTING_PRODUCT_KIND,
+  planSeedProduct,
+} from '../src/config/seed-product-contract';
+import { resolveProductByIdentity, isCanonicalNameTakenByOther, snapshotForSeed } from './seed-product-resolver';
 
 const prisma = new PrismaClient();
+
+/**
+ * Dépôt de démarrage (guide) — URL lue dans l'ENVIRONNEMENT uniquement.
+ * AUCUNE valeur par défaut : `DEFAULT_REPO_URL` absente ⇒ chaîne vide ⇒ la
+ * clé `repoUrl` est ABSENTE des moduleParams (l'admin la renseigne dans
+ * « Application par défaut »). Aucun dépôt n'est inventé.
+ */
+const DEFAULT_REPO = resolveDefaultRepoUrl();
+if (!DEFAULT_REPO) {
+  console.warn(
+    '  ⚠ DEFAULT_REPO_URL absent(e) : aucun dépôt de démarrage pré-rempli (renseignez DEFAULT_REPO_URL ou l’admin dans « Application par défaut »).',
+  );
+}
 
 /** Taux de taxe par défaut (exonération) quand un produit n'en déclare aucun. */
 const DEFAULT_TAXRATE = 'Exonéré 0%';
@@ -98,7 +129,12 @@ const STORE: Record<
 async function main(): Promise<void> {
   let changed = 0;
   for (const [name, data] of Object.entries(STORE)) {
-    const product = await prisma.product.findFirst({ where: { name } });
+    // A1 — résolution par SLUG d'abord (clé primaire unique), puis par nom :
+    // un produit renommé par l'administration n'est plus « introuvable », et
+    // aucun doublon ne peut apparaître.
+    const product =
+      (await prisma.product.findUnique({ where: { slug: data.slug } })) ??
+      (await prisma.product.findFirst({ where: { name } }));
     if (!product) {
       console.warn(`  — produit "${name}" introuvable, ignoré.`);
       continue;
@@ -213,50 +249,68 @@ async function seedFreePlan(): Promise<void> {
   }
 
   // 2. Produit « Plan Gratuit » ($0, MONTHLY) relié au pack Starter.
-  const existing = await prisma.product.findFirst({ where: { slug: FREE_SLUG } });
-  const product = existing
-    ? await prisma.product.update({
-        where: { id: existing.id },
-        data: {
-          name: FREE_NAME,
-          status: ProductStatus.ACTIVE,
-          hidden: false,
-          color: '#00b377',
-          displayOrder: 0,
-          packId: pack.id,
-          priceHtCents: 0,
-          billingCycle: BillingCycle.MONTHLY,
-          installationFeeCents: 0,
-          allowEditConfig: true,
-          // Phase 16 — inscription autonome SANS checkout (décision B) : ce
-          // flag débloque /auth/free-signup + le mode OAuth `free`.
-          freePlan: true,
-          slogan: 'Commencez gratuitement — un vrai espace client et un déploiement.',
-          shortDescription:
-            'Une souscription active (payée = 0) vous donne un espace client réel, un quota et un petit déploiement. Vous pouvez passer au plan supérieur à tout moment, sans perdre vos données.',
-        },
-      })
-    : await prisma.product.create({
-        data: {
-          name: FREE_NAME,
-          kind: 'generic',
-          status: ProductStatus.ACTIVE,
-          hidden: false,
-          color: '#00b377',
-          displayOrder: 0,
-          slug: FREE_SLUG,
-          packId: pack.id,
-          priceHtCents: 0,
-          billingCycle: BillingCycle.MONTHLY,
-          installationFeeCents: 0,
-          allowEditConfig: true,
-          // Phase 16 — inscription autonome SANS checkout (décision B).
-          freePlan: true,
-          slogan: 'Commencez gratuitement — un vrai espace client et un déploiement.',
-          shortDescription:
-            'Une souscription active (payée = 0) vous donne un espace client réel, un quota et un petit déploiement. Vous pouvez passer au plan supérieur à tout moment, sans perdre vos données.',
-        },
-      });
+  //
+  // A2 — le dépôt et les paramètres FONCTIONNELS du Plan Gratuit sont
+  // ADMINISTRÉS (« Application par défaut » de la fiche produit) : le seed
+  // n'applique ses valeurs par défaut que pour les clés ABSENTES. Il n'efface
+  // donc JAMAIS le dépôt configuré par l'administration et ne restaure jamais
+  // une ancienne valeur.
+  // A8 — classification `kind` harmonisée avec le seed catalogue.
+  const existing = await resolveProductByIdentity(prisma, { slug: FREE_SLUG, name: FREE_NAME });
+  const plan = planSeedProduct({
+    identity: { slug: FREE_SLUG, name: FREE_NAME },
+    values: {
+      kind: HOSTING_PRODUCT_KIND,
+      status: ProductStatus.ACTIVE,
+      hidden: false,
+      color: '#00b377',
+      displayOrder: 0,
+      packId: pack.id,
+      priceHtCents: 0,
+      billingCycle: BillingCycle.MONTHLY,
+      installationFeeCents: 0,
+      allowEditConfig: true,
+      // Phase 16 — inscription autonome SANS checkout (décision B) : ce
+      // flag débloque /auth/free-signup + le mode OAuth `free`.
+      freePlan: true,
+      slogan: 'Commencez gratuitement — un vrai espace client et un déploiement.',
+      shortDescription:
+        'Une souscription active (payée = 0) vous donne un espace client réel, un quota et un petit déploiement. Vous pouvez passer au plan supérieur à tout moment, sans perdre vos données.',
+      moduleParams: {
+        // App static par défaut de la première commande : guide de démarrage
+        // (Vite/React/Tailwind → vite build → dist). L'URL vient de
+        // DEFAULT_REPO_URL (environnement) ; elle est REMPLAÇABLE par l'admin
+        // sur la fiche produit (« Application par défaut ») et PRÉSERVÉE par
+        // les exécutions suivantes.
+        // AUCUNE valeur par défaut : sans DEFAULT_REPO_URL, la clé `repoUrl`
+        // est ABSENTE (rien n'est inventé, aucun dépôt n'est imposé).
+        //
+        // NB infra (vérifié live 2026-09-11) : le dépôt est un Vite/React app qui
+        // DOIT être buildé → `build_pack` nixpacks (pas « static », qui sert le
+        // repo brut → page blanche). Le repo porte un `.nvmrc` = 22 (nixpacks
+        // choisit sinon node 18 → échec build, binding @tailwindcss/oxide). On
+        // publie `dist/` statiquement via `publishDirectory` + `isStatic`.
+        repoUrl: DEFAULT_REPO || undefined,
+        branch: 'main',
+        buildPack: 'nixpacks',
+        publishDirectory: '/dist',
+        isStatic: true,
+        appName: FREE_SLUG,
+      },
+      repoPolicy: 'default',
+      imposeContract: false,
+    },
+    existing: existing ? snapshotForSeed(existing) : null,
+  });
+  const product =
+    plan.action === 'create'
+      ? await prisma.product.create({
+          data: plan.data as unknown as Prisma.ProductUncheckedCreateInput,
+        })
+      : await prisma.product.update({
+          where: { id: existing!.id },
+          data: plan.data as unknown as Prisma.ProductUncheckedUpdateInput,
+        });
 
   // Champs de facturation (replace idempotent) — détails de compte sur l'email.
   await prisma.productCheckoutField.deleteMany({ where: { productId: product.id } });
@@ -292,31 +346,15 @@ async function seedFreePlan(): Promise<void> {
     orderBy: { createdAt: 'asc' },
   });
 
-  await prisma.product.update({
-    where: { id: product.id },
-    data: {
-      provisionModuleId: method.id,
-      moduleParams: {
-        // App static par défaut de la première commande : guide de démarrage
-        // Code Diali (Vite/React/Tailwind → vite build → dist). Remplaçable par
-        // l'admin sur la fiche produit (« Application par défaut »).
-        //
-        // NB infra (vérifié live 2026-09-11) : le dépôt est un Vite/React app qui
-        // DOIT être buildé → `build_pack` nixpacks (pas « static », qui sert le
-        // repo brut → page blanche). Le repo porte un `.nvmrc` = 22 (nixpacks
-        // choisit sinon node 18 → échec build, binding @tailwindcss/oxide). On
-        // publie `dist/` statiquement via `publishDirectory` + `isStatic`.
-        repoUrl:
-          process.env.DEFAULT_REPO_URL ??
-          'https://github.com/merrabii/Code-Diali-Guide-de-Demarrage.git',
-        branch: 'main', // branche par défaut de `Code-Diali-Guide-de-Demarrage`
-        buildPack: 'nixpacks', // build réel du repo → dist
-        publishDirectory: '/dist', // publie la sortie `vite build` en statique
-        isStatic: true,
-        appName: 'plan-gratuit',
-      } as Prisma.InputJsonObject,
-    },
-  });
+  // Câblage de la méthode de provisioning. Les `moduleParams` ont été écrits
+  // par le plan ci-dessus (A2 — fusion admin/seed : le dépôt administré est
+  // PRÉSERVÉ, jamais effacé, jamais restauré à une ancienne valeur).
+  if (product.provisionModuleId !== method.id) {
+    await prisma.product.update({
+      where: { id: product.id },
+      data: { provisionModuleId: method.id },
+    });
+  }
 
   // Règle de sous-domaine gratuit (même domaine racine + contraintes que
   // « Deploy my GitHub App ») → le sélecteur de la page produit fonctionne.
@@ -354,7 +392,8 @@ async function seedFreePlan(): Promise<void> {
  * re-synchronisées à chaque exécution.
  */
 async function seedDeployGithubProduct(): Promise<void> {
-  const GITHUB_PRODUCT = 'Deploy my GitHub App';
+  // Nom canonique du produit (identité partagée avec le seed catalogue).
+  const GITHUB_PRODUCT = DEPLOY_GITHUB_APP_NAME;
 
   // 1. ProvisionMethod « coolify-github » (upsert par code unique).
   const method = await prisma.provisionMethod.upsert({
@@ -387,11 +426,22 @@ async function seedDeployGithubProduct(): Promise<void> {
   });
 
   // 2. Pack rattaché au Module B (projet par client sur le serveur Coolify réel).
+  //
+  // A7 — choix DÉTERMINISTE : le pack canonique du produit (« Go App ») s'il
+  // est rattaché au Module B, sinon le PREMIER pack du Module B par ordre de
+  // nom (jamais un `findFirst` sans ordre : le résultat ne doit pas dépendre
+  // de l'ordre physique des lignes en base).
   const moduleB = await prisma.deploymentModule.findFirst({
     where: { code: 'B' },
   });
   const pack = moduleB
-    ? await prisma.hostingPack.findFirst({ where: { deploymentModuleId: moduleB.id } })
+    ? ((await prisma.hostingPack.findFirst({
+        where: { deploymentModuleId: moduleB.id, name: DEPLOY_GITHUB_APP_PACK_NAME },
+      })) ??
+      (await prisma.hostingPack.findFirst({
+        where: { deploymentModuleId: moduleB.id },
+        orderBy: { name: 'asc' },
+      })))
     : null;
   if (!pack) {
     console.warn('  — aucun pack rattaché au Module B, produit « Deploy my GitHub App » non câblé.');
@@ -410,25 +460,53 @@ async function seedDeployGithubProduct(): Promise<void> {
     orderBy: { createdAt: 'asc' },
   });
 
-  // 5. Produit (upsert par nom — cohérent avec le reste du seed-store).
-  const product = await prisma.product.upsert({
-    where: { name: GITHUB_PRODUCT },
-    update: {},
-    create: { name: GITHUB_PRODUCT },
+  // 5. Produit — IDENTITÉ CANONIQUE partagée avec le seed catalogue (A1) : le
+  // slug est la clé primaire (unique en base) et « GitHub App Deploy » n'est
+  // qu'un alias HISTORIQUE. Le produit est donc RÉSOLU (slug, puis alias) et
+  // jamais DUPLIQUÉ : les deux seeds écrivent la MÊME ligne, dans n'importe
+  // quel ordre et autant de fois que voulu (aucune violation P2002, aucun
+  // produit orphelin).
+  const existing = await resolveProductByIdentity(prisma, {
+    slug: DEPLOY_GITHUB_APP_SLUG,
+    name: DEPLOY_GITHUB_APP_NAME,
+    legacyNames: DEPLOY_GITHUB_APP_LEGACY_NAMES,
   });
-
-  await prisma.product.update({
-    where: { id: product.id },
-    data: {
-      slug: 'deploy-github-app',
-      kind: 'generic',
+  // A1 (bis) — Le nom canonique peut être DÉJÀ porté par une AUTRE ligne
+  // legacy (ancien upsert par nom) : renommer la ligne slug provoked alors
+  // P2002 sur `Product.name` @unique. Détection en lecture seule → le
+  // renommage est omis et JOURNALISÉ : on converge sur la ligne slug sans
+  // détruire ni renommer à l'identique l'autre produit (qui peut porter des
+  // commandes). Aucune donnée n'est perdue.
+  const nameAvailable = existing
+    ? !(await isCanonicalNameTakenByOther(prisma, {
+        name: DEPLOY_GITHUB_APP_NAME,
+        excludeId: existing.id,
+      }))
+    : true;
+  if (!nameAvailable) {
+    console.warn(
+      `  ⚠ Un autre produit porte déjà le nom « ${DEPLOY_GITHUB_APP_NAME} » : ` +
+        'le renommage est omis (aucune violation d’unicité, aucune suppression) — ' +
+        'la ligne canonique reste celle du slug.',
+    );
+  }
+  const plan = planSeedProduct({
+    identity: {
+      slug: DEPLOY_GITHUB_APP_SLUG,
+      name: DEPLOY_GITHUB_APP_NAME,
+      legacyNames: DEPLOY_GITHUB_APP_LEGACY_NAMES,
+    },
+    nameAvailable,
+    values: {
+      kind: DEPLOY_GITHUB_APP_KIND, // A8 — même classification que le seed catalogue
       status: ProductStatus.ACTIVE,
       hidden: false,
       color: '#00b377',
       displayOrder: 10,
-      slogan: 'Déployez votre application GitHub en un clic — sous-domaine gratuit inclus.',
-      shortDescription:
-        'Connectez un dépôt GitHub public : nous déployons votre app sur notre infrastructure et vous recevez un sous-domaine gratuit immédiatement accessible.',
+      // A1/A2 — textes PARTAGÉS avec le seed catalogue (constantes communes) :
+      // sans cela, chaque rejeu des deux seeds faisait basculer la description.
+      slogan: DEPLOY_GITHUB_APP_SLOGON,
+      shortDescription: DEPLOY_GITHUB_APP_SHORT_DESCRIPTION,
       priceHtCents: 4900, // 49,00 $ / mois
       billingCycle: BillingCycle.MONTHLY,
       installationFeeCents: 0,
@@ -436,14 +514,32 @@ async function seedDeployGithubProduct(): Promise<void> {
       taxRateId: tax ? tax.id : null,
       packId: pack.id,
       provisionModuleId: method.id,
+      // CONTRAT DE DÉPÔT — produit de DÉMONSTRATION « 1 clic » : dépôt public
+      // statique servi BRUT (buildPack « static »). C'est le contrat
+      // FONCTIONNEL de la famille : le seed l'impose (les deux seeds
+      // écrivent la même valeur — aucune oscillation).
       moduleParams: {
-        repoUrl: 'https://github.com/octocat/Hello-World.git',
-        branch: 'master', // octocat/Hello-World : branche par défaut = master (pas de main → build échoue)
-        buildPack: 'static',
-        appName: 'deploy-github-app',
-      } as Prisma.InputJsonObject,
+        repoUrl: DEPLOY_GITHUB_APP_REPO_URL,
+        branch: DEPLOY_GITHUB_APP_BRANCH, // octocat/Hello-World : branche par défaut = master (pas de main → build échoue)
+        buildPack: DEPLOY_GITHUB_APP_BUILD_PACK,
+        publishDirectory: null, // servi BRUT : aucun sous-dossier publié
+        isStatic: DEPLOY_GITHUB_APP_IS_STATIC, // application STATIQUE : la logique de port runtime Node ne s'applique pas
+        appName: DEPLOY_GITHUB_APP_APP_NAME,
+      },
+      repoPolicy: 'imposed',
+      imposeContract: true,
     },
+    existing: existing ? snapshotForSeed(existing) : null,
   });
+  const product =
+    plan.action === 'create'
+      ? await prisma.product.create({
+          data: plan.data as unknown as Prisma.ProductUncheckedCreateInput,
+        })
+      : await prisma.product.update({
+          where: { id: existing!.id },
+          data: plan.data as unknown as Prisma.ProductUncheckedUpdateInput,
+        });
 
   // Champs de facturation (replace idempotent) — les détails de compte partent sur l'email.
   await prisma.productCheckoutField.deleteMany({ where: { productId: product.id } });

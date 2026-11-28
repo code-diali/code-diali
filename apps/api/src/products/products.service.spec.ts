@@ -110,6 +110,60 @@ describe('ProductsService', () => {
     expect(mockPrisma.product.update).not.toHaveBeenCalled();
   });
 
+  // PHASE D/E — contrat canonique des `moduleParams` (dépôt) : une seule forme
+  // de représentation — clé ABSENTE (non configuré) ou URL valide ; jamais de
+  // chaîne vide, jamais d'URL invalide en base.
+  describe('update — contrat canonique des moduleParams (dépôt)', () => {
+    beforeEach(() => {
+      mockPrisma.product.findUnique.mockResolvedValue({
+        id: '1',
+        name: 'Produit',
+        moduleParams: {
+          repoUrl: 'https://github.com/example-org/ancien.git',
+          branch: 'main',
+        },
+        pack: null,
+      });
+      mockPrisma.product.update.mockResolvedValue({ id: '1', name: 'Produit' });
+    });
+
+    it('URL valide ⇒ stockée NETTOYÉE (espaces de bord retirés)', async () => {
+      await service.update(
+        '1',
+        { moduleParams: { repoUrl: '  https://github.com/example-org/nouveau.git  ' } },
+        actor,
+      );
+      expect(mockPrisma.product.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            moduleParams: {
+              repoUrl: 'https://github.com/example-org/nouveau.git',
+              branch: 'main',
+            },
+          }),
+        }),
+      );
+    });
+
+    it('champ vidé ⇒ la CLÉ repoUrl est SUPPRIMÉE (jamais de chaîne vide en base)', async () => {
+      await service.update('1', { moduleParams: { repoUrl: '' } }, actor);
+      const call = mockPrisma.product.update.mock.calls[0][0] as {
+        data: { moduleParams: Record<string, unknown> };
+      };
+      const params = call.data.moduleParams;
+      expect(Object.prototype.hasOwnProperty.call(params, 'repoUrl')).toBe(false);
+      expect(params.branch).toBe('main');
+    });
+
+    it('URL invalide ⇒ 400 BadRequest et AUCUNE écriture (config précédente intacte)', async () => {
+      await expect(
+        service.update('1', { moduleParams: { repoUrl: 'pas-une-url' } }, actor),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(mockPrisma.product.update).not.toHaveBeenCalled();
+      expect(mockAudit.record).not.toHaveBeenCalled();
+    });
+  });
+
   it('deletes an existing product and journals the delete', async () => {
     mockPrisma.product.findUnique.mockResolvedValue({ id: '1' });
     mockPrisma.subscription.count.mockResolvedValue(0);

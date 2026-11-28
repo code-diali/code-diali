@@ -745,14 +745,14 @@ commande avant de s'assurer que réellement tout est ok »).
 - **Réutilisation d'app sur relance** (fix `actionCreateApp`) : une relance admin `force` **réutilise**
   `row.coolifyUuid` existant (re-déploie) au lieu de `createGitApp` — sinon chaque relance créait une
   app **orpheline** sur le MÊME sous-domaine (conflit traefik + apps fantômes ; bug observé : 2ᵉ app
-  `bwgy96…` sur github-app-deploy pendant le diagnostic).
-- **État réel au commit** : GitHub App `q52…` ACTIVE 200 ; Site Statique `xah8nn…` ACTIVE 200 (emails
-  livrés) ; API Node `bc68…` PROVISIONING `exited:unhealthy` — produit `api-node-starter` pointe sur le
+  `plchapp04…` sur github-app-deploy pendant le diagnostic).
+- **État réel au commit** : GitHub App `plchapp05…` ACTIVE 200 ; Site Statique `plchapp06…` ACTIVE 200 (emails
+  livrés) ; API Node `plchapp07…` PROVISIONING `exited:unhealthy` — produit `api-node-starter` pointe sur le
   repo **statique** `code-diali/Code-Diali-Guide-de-Demarrage.git` (`static=false`, sans serveur) ⇒ son app
   ne peut pas monter ; le gate l'a correctement maintenu PROVISIONING. **ÉTAPE PROCHAINE (Phase 17/Node)** :
   pointer ce produit vers un vrai backend Node (repo de test : `https://github.com/Ryadel/NodeJS-Express-CRUD-API-Sample`),
   re-provisionner, vérifier un **HTTP réel** (jamais de faux ACTIVE), puis nettoyer l'app orpheline
-  `bwgy96194kmgo3v3t6psqokp` (accord requis). Tests : unit/e2e **71** verts (4 suites provisioning/
+  `plchapp04000000000000000` (accord requis). Tests : unit/e2e **71** verts (4 suites provisioning/
   deployments/checkout/cloudflare) + `tsc` API et web verts.
 
 ## ADR-038 — Résolution générique du port exposé des backends Node (2026-09-15)
@@ -789,12 +789,12 @@ logique de port). Proof-gate intact : ACTIVE uniquement sur preuve (HTTP 2xx + p
   hiérarchie, complétée par B+C (contrat build-pack).
 
 ### Preuves live (2026-09-15)
-1. **Source provider** — order `cmu2lb0100003pecgci02jm21`, app `wefvox807fnvw8whzigoovxe`, sous-domaine
+1. **Source provider** — order `cmu2lb0100003pecgci02jm21`, app `plchapp02000000000000000`, sous-domaine
    `node-1509-e2e.example.invalid` : **ACTIVE**, public **HTTP 200** + `x-powered-by: Express` + titre
    heroku ; `ports_exposes=8080` (engine-set), PORT logique unique `8080`, conteneur « Listening on
    8080 », audit `source=provider port=8080 ok=true`.
 2. **Source contrat build-pack** — order neuf `ord-node-contract-20260915` (via INSERT), app
-   `ygavfhog4vigx4tbp8zt93wn`, sous-domaine `test-node-e2e.example.invalid`, audit
+   `plchapp03000000000000000`, sous-domaine `test-node-e2e.example.invalid`, audit
    `source=buildpack port=8080 ok=true` : convergé (exposure 8080, PORT 8080, « Listening on 8080 »),
    puis **public HTTP 200** (page heroku, 2ᵉ app distincte ⇒ non repo-spécifique). Le sous-domaine a
    retourné « Non-existent domain » de façon **transitoire** : `configure_dns` court **avant**
@@ -802,7 +802,7 @@ logique de port). Proof-gate intact : ACTIVE uniquement sur preuve (HTTP 2xx + p
    `appUuid` existait) — artefact d'ordre, **pas** un échec de port ni de DNS. L'order est restée
    PROVISIONING (le gate a correctement retenu ACTIVE tant que le 200 public n'était pas prouvé), puis
    **réconciliée ACTIVE** une fois le 200 public vérifié (trace audit `store.order.activate`).
-3. Orphelin `bwgy96194kmgo3v3t6psqokp` : **confirmé supprimé** (Coolify « Application not found »),
+3. Orphelin `plchapp04000000000000000` : **confirmé supprimé** (Coolify « Application not found »),
    aucune ressource partagée retirée (les 2 apps live subsistent).
 
 ### État au commit

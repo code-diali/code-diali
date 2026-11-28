@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { BillingCycle, Prisma, Product, ProductStatus, CheckoutFieldType } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { mergeModuleParams } from '../config/product-module-params';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { UpdateStoreSettingsDto } from './dto/update-store-settings.dto';
@@ -364,18 +365,19 @@ export class ProductsService {
     if (dto.crossSell !== undefined) data.crossSell = dto.crossSell;
     // Déploiement par défaut (admin) : on MERGE les clés utiles sur moduleParams
     // existant (repoUrl/branch/buildPack/appName/publishDirectory/isStatic), on préserve
-    // les autres ; '' → null/absent, et on re-câble une autre method de provisioning si
-    // demandé ('' → null). NB : `isStatic` + `publishDirectory` étaient ABSENTS du merge
-    // (bug : l'app static enregistrée par l'admin se « décochait » après re-fetch).
+    // les autres ; et on re-câble une autre method de provisioning si demandé ('' → null).
+    //
+    // CONTRAT CANONIQUE de `repoUrl` (cf. src/config/product-module-params.ts) :
+    //  - URL non vide ⇒ URL VALIDÉE (http/https, hôte) puis stockée nettoyée ;
+    //  - champ vidé par l'admin ⇒ la CLÉ est SUPPRIMÉE (demande de suppression
+    //    explicite) : plus jamais de chaîne vide ni de `null` en base ;
+    //  - URL invalide ⇒ BadRequestException (400), AUCUNE écriture : la
+    //    configuration précédente reste intacte.
     if (dto.moduleParams !== undefined || dto.provisionModuleId !== undefined) {
       const current = (before.moduleParams as Record<string, unknown> | null) ?? {};
       if (dto.moduleParams !== undefined) {
-        const patch = dto.moduleParams;
-        const merged: Record<string, unknown> = { ...current };
-        for (const key of ['repoUrl', 'branch', 'buildPack', 'appName', 'publishDirectory', 'isStatic'] as const) {
-          const v = patch[key];
-          if (v !== undefined) merged[key] = v === '' ? null : v;
-        }
+        const { params: merged, error } = mergeModuleParams(current, dto.moduleParams);
+        if (error) throw new BadRequestException(error);
         data.moduleParams = merged as Prisma.InputJsonValue;
       }
       if (dto.provisionModuleId !== undefined) {

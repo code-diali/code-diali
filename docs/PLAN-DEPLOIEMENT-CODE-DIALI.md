@@ -78,7 +78,7 @@ distinctes — voir `deploy/README.md`).
 ## 0ter. Préproduction réelle — EXÉCUTÉE et VALIDÉE (GO 13/10 + GO V2 14/10 + GO V3 15/10/2026) **[V]**
 
 Le GO « PRÉPRODUCTION CODE DIALI » (13/10) a déployé **via Coolify 4.4.6** (projet isolé sur la VM
-192.0.2.27, app `uawjvxk573pyx13v6o8bgxpp`, SHA épinglé `dc747bcda9f8…`) l'intégralité du
+192.0.2.27, app `plchnet01000000000000000`, SHA épinglé `dc747bcda9f8…`) l'intégralité du
 parcours du §0bis **sur une vraie instance Coolify** ; le **GO V2** (14/10) a établi l'**accès
 direct durable sans tunnel** et documenté les **interventions Coolify internes**.
 

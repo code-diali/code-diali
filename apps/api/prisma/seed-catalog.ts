@@ -14,15 +14,45 @@
 // apiBaseUrl + jeton. Exit != 0 si un produit est cassé (la « liaison correcte »
 // est alors à corriger). Aucune suppression n'est jamais effectuée.
 import 'dotenv/config';
-import { PrismaClient, ProductStatus, BillingCycle } from '@prisma/client';
+import { Prisma, PrismaClient, ProductStatus, BillingCycle } from '@prisma/client';
+import { resolveDefaultRepoUrl } from '../src/config/default-repo-url';
+import { classifyCatalogProduct, summarizeCatalogLinkage } from '../src/config/catalog-linkage';
+import {
+  API_NODE_STARTER_REPO_URL,
+  DEPLOY_GITHUB_APP_APP_NAME,
+  DEPLOY_GITHUB_APP_BRANCH,
+  DEPLOY_GITHUB_APP_BUILD_PACK,
+  DEPLOY_GITHUB_APP_IS_STATIC,
+  DEPLOY_GITHUB_APP_LEGACY_NAMES,
+  DEPLOY_GITHUB_APP_NAME,
+  DEPLOY_GITHUB_APP_PUBLISH_DIRECTORY,
+  DEPLOY_GITHUB_APP_REPO_URL,
+  DEPLOY_GITHUB_APP_SHORT_DESCRIPTION,
+  DEPLOY_GITHUB_APP_SLUG,
+  DEPLOY_GITHUB_APP_SLOGON,
+  HOSTING_PRODUCT_KIND,
+  type RepoPolicy,
+  type SeedModuleParamsDefaults,
+  planSeedProduct,
+} from '../src/config/seed-product-contract';
+import { resolveProductByIdentity, isCanonicalNameTakenByOther, snapshotForSeed } from './seed-product-resolver';
 
 const prisma = new PrismaClient();
 
-/** Repo de démarrage configurable par installation. Valeur par défaut : le guide
- *  de démarrage public (surchargeable via DEFAULT_REPO_URL). */
-const DEFAULT_REPO =
-  process.env.DEFAULT_REPO_URL ??
-  'https://github.com/merrabii/Code-Diali-Guide-de-Demarrage.git';
+/**
+ * Dépôt de démarrage (guide) — URL lue dans l'ENVIRONNEMENT uniquement.
+ *
+ * AUCUNE valeur par défaut n'est imposée par le code : le produit accepte
+ * N'IMPORTE QUELLE URL de guide. `DEFAULT_REPO_URL` absente ⇒ chaîne vide ⇒
+ * la clé `repoUrl` est simplement ABSENTE des moduleParams (l'admin la
+ * renseigne dans « Application par défaut »). Aucun dépôt n'est inventé.
+ */
+const DEFAULT_REPO = resolveDefaultRepoUrl();
+if (!DEFAULT_REPO) {
+  console.warn(
+    '  ⚠ DEFAULT_REPO_URL absent(e) : aucun dépôt de démarrage pré-rempli (renseignez DEFAULT_REPO_URL ou l’admin dans « Application par défaut »).',
+  );
+}
 
 async function moduleByCode(code: string) {
   return prisma.deploymentModule.findFirst({ where: { code } });
@@ -53,11 +83,24 @@ async function linkPackToModule(packName: string, moduleId: string) {
   return pack;
 }
 
-/** Assure qu'un produit est lié à sa catégorie, son pack, sa méthode et porte les
- *  moduleParams nécessaires à la création d'app Coolify. */
+/**
+ * Assure qu'un produit est lié à sa catégorie, son pack, sa méthode et porte les
+ * moduleParams nécessaires à la création d'app Coolify.
+ *
+ * IDENTITÉ (A1) — la clé primaire est le SLUG (unique en base) : le produit est
+ * résolu par slug, puis par alias historiques. Les deux seeds écrivent donc
+ * TOUJOURS la MÊME ligne : aucun doublon, aucun orphelin, aucune violation de
+ * la contrainte unique `Product_slug_key`.
+ *
+ * ÉCRITURE MINIMALE (A1/A2/A7) — le plan n'écrit QUE les champs qui diffèrent :
+ * un seed rejoué ne renomme rien, ne recâble rien et ne restaure aucune valeur
+ * administrée.
+ */
 async function upsertProduct(params: {
   name: string;
   slug: string;
+  /** Alias historiques : servent à RÉSOUDRE une ligne existante (jamais à en créer une seconde). */
+  legacyNames?: string[];
   kind: string;
   categoryName: string;
   packName: string;
@@ -67,8 +110,12 @@ async function upsertProduct(params: {
   slogan?: string;
   shortDescription?: string;
   isStatic?: boolean;
-  repoUrl?: string;
+  /** Dépôt SPÉCIFIQUE au produit (prioritaire) ; absent = dépôt de guide. */
+  repoUrl?: string | null;
   branch?: string;
+  buildPack?: string;
+  /** `null` = aucune publication d'un sous-dossier de build (dépôt servi brut). */
+  publishDirectory?: string | null;
   appName?: string;
 }) {
   const category = await prisma.productCategory.upsert({
@@ -87,42 +134,85 @@ async function upsertProduct(params: {
   if (!pack) throw new Error(`Pack introuvable : ${params.packName}`);
   if (!method) throw new Error(`Méthode introuvable : ${params.methodCode}`);
 
-  const moduleParams =
-    params.repoUrl === null
-      ? {}
-      : {
-          repoUrl: params.repoUrl ?? DEFAULT_REPO,
-          branch: params.branch ?? 'main',
-          appName: params.appName ?? params.slug,
-          buildPack: params.isStatic ? 'nixpacks' : 'nixpacks',
-          publishDirectory: params.isStatic ? '/dist' : undefined,
-          isStatic: params.isStatic ?? false,
-        };
-
-  const data = {
-    name: params.name,
+  // ── Résolution de l'IDENTITÉ (A1) ────────────────────────────────────
+  // slug d'abord (clé primaire unique), puis alias historiques : une ligne
+  // créée par une version antérieure du seed est ADOPTÉE, jamais dupliquée.
+  const existing = await resolveProductByIdentity(prisma, {
     slug: params.slug,
-    kind: params.kind,
-    status: ProductStatus.ACTIVE,
-    hidden: false,
-    categoryId: category.id,
-    packId: pack.id,
-    provisionModuleId: method.id,
-    priceHtCents: params.priceCents,
-    billingCycle: params.billingCycle,
-    slogan: params.slogan,
-    shortDescription: params.shortDescription,
-    moduleParams,
+    name: params.name,
+    legacyNames: params.legacyNames,
+  });
+  // A1 (bis) — nom canonique déjà porté par une AUTRE ligne legacy → renommage
+  // omis (P2002 évité), aucun produit détruit ni renommé à l'identique.
+  const nameAvailable = existing
+    ? !(await isCanonicalNameTakenByOther(prisma, {
+        name: params.name,
+        excludeId: existing.id,
+      }))
+    : true;
+  if (!nameAvailable) {
+    console.warn(
+      `  ⚠ Un autre produit porte déjà le nom « ${params.name} » : renommage omis ` +
+        '(aucune violation d’unicité, aucune suppression).',
+    );
+  }
+
+  // ── Contrat de dépôt (A2) ────────────────────────────────────────────
+  // ① dépôt SPÉCIFIQUE au produit ⇒ contrat fonctionnel « imposed » : le
+  //    seed le réimpose (famille démonstration statique / backend Node) ;
+  // ② sinon ⇒ dépôt de GUIDE : la valeur ADMINISTRÉE valide est PRÉSERVÉE et
+  //    DEFAULT_REPO_URL ne sert qu'en cas d'absence (rien n'est inventé).
+  const repoPolicy: RepoPolicy = params.repoUrl ? 'imposed' : 'default';
+  const moduleParamsDefaults: SeedModuleParamsDefaults = {
+    repoUrl: params.repoUrl ?? DEFAULT_REPO ?? undefined,
+    branch: params.branch ?? 'main',
+    buildPack: params.buildPack ?? 'nixpacks',
+    // `null` = dépôt servi BRUT (pas de build/dist) ; absent = `/dist` pour
+    // un produit statique, sinon pas de sous-dossier publié.
+    publishDirectory:
+      params.publishDirectory === null
+        ? null
+        : (params.publishDirectory ?? (params.isStatic ? '/dist' : undefined)),
+    isStatic: params.isStatic ?? false,
+    appName: params.appName ?? params.slug,
   };
-  // Match par slug PUIS par name (robuste : un produit existant peut avoir un
-  // slug NULL — comme « GitHub App Deploy » re-créé à la main). Aucune suppression.
-  const existing =
-    (await prisma.product.findUnique({ where: { slug: params.slug } })) ??
-    (await prisma.product.findFirst({ where: { name: params.name } }));
-  const product = existing
-    ? await prisma.product.update({ where: { id: existing.id }, data })
-    : await prisma.product.create({ data });
-  console.log(`  produit "${params.name}" → catégorie "${params.categoryName}" + pack "${params.packName}" + method "${params.methodCode}"`);
+
+  const plan = planSeedProduct({
+    identity: { slug: params.slug, name: params.name, legacyNames: params.legacyNames },
+    values: {
+      kind: params.kind,
+      status: ProductStatus.ACTIVE,
+      hidden: false,
+      categoryId: category.id,
+      packId: pack.id,
+      provisionModuleId: method.id,
+      priceHtCents: params.priceCents,
+      billingCycle: params.billingCycle,
+      slogan: params.slogan ?? null,
+      shortDescription: params.shortDescription ?? null,
+      moduleParams: moduleParamsDefaults,
+      repoPolicy,
+      imposeContract: repoPolicy === 'imposed',
+    },
+    existing: existing ? snapshotForSeed(existing) : null,
+  });
+  const product =
+    plan.action === 'create'
+      ? await prisma.product.create({
+          data: plan.data as unknown as Prisma.ProductUncheckedCreateInput,
+        })
+      : await prisma.product.update({
+          where: { id: existing!.id },
+          data: plan.data as unknown as Prisma.ProductUncheckedUpdateInput,
+        });
+  console.log(
+    `  produit "${params.name}" → catégorie "${params.categoryName}" + pack "${params.packName}" + method "${params.methodCode}"` +
+      (plan.action === 'create'
+        ? ' (créé)'
+        : plan.changed.length
+          ? ` (mise à jour : ${plan.changed.join(', ')})`
+          : ' (inchangé)'),
+  );
   return product;
 }
 
@@ -154,18 +244,42 @@ async function main(): Promise<number> {
 
   // 3. Catalogue produits — chaque produit chaîné vers le module B via son pack.
   await upsertProduct({
-    name: 'GitHub App Deploy',
-    slug: 'deploy-github-app',
-    kind: 'Hosting',
+    // A1 — IDENTITÉ CANONIQUE partagée avec le seed store : le slug est la clé
+    // primaire (unique en base) et le nom est identique dans les deux seeds.
+    // « GitHub App Deploy » n'est plus qu'un ALIAS historique : il sert à
+    // retrouver une ligne existante, jamais à en créer une seconde.
+    name: DEPLOY_GITHUB_APP_NAME,
+    slug: DEPLOY_GITHUB_APP_SLUG,
+    legacyNames: DEPLOY_GITHUB_APP_LEGACY_NAMES,
+    // A8 — classification via la CONSTANTE PARTAGÉE avec le seed store
+    // (plus aucun littéral « Hosting » ici : une seule source de vérité).
+    kind: HOSTING_PRODUCT_KIND,
     categoryName: '1 Click Host GitHub App',
     packName: 'Go App',
     methodCode: 'coolify-github',
     priceCents: 4900,
     billingCycle: BillingCycle.MONTHLY,
-    slogan: 'Déployez votre application GitHub en un clic — sous-domaine gratuit inclus.',
-    shortDescription: 'Un dépôt GitHub public est déployé sur notre infrastructure avec un sous-domaine gratuit immédiatement accessible.',
-    isStatic: true,
-    appName: 'github-app-deploy',
+    // A1/A2 — textes PARTAGÉS avec le seed store (constantes communes) : les
+    // deux seeds écrivent la MÊME ligne, ils doivent donc déclarer les MÊMES
+    // valeurs (sinon : oscillation à chaque rejeu).
+    slogan: DEPLOY_GITHUB_APP_SLOGON,
+    shortDescription: DEPLOY_GITHUB_APP_SHORT_DESCRIPTION,
+    // CONTRAT DE DÉPÔT — ce produit est la démonstration « 1 clic » d'un dépôt
+    // GitHub PUBLIC. Il porte le MÊME slug que le produit « Deploy my GitHub
+    // App » du seed store : les deux seeds convergent donc sur le MÊME contrat
+    // de déploiement (sinon le dernier seed exécuté efface la configuration de
+    // l'autre — le dépôt de démonstration serait perdu).
+    // Le dépôt de démonstration est STATIQUE et servi BRUT (buildPack
+    // « static », branche « master », pas de build/dist) : il n'exige donc PAS
+    // DEFAULT_REPO_URL. Il NE CONVIENT PAS aux autres produits : un backend
+    // Node exige un dépôt serveur (API Node.js Starter) et une SPA buildée
+    // exige un dépôt buildable (Plan Gratuit, Site Statique Premium).
+    repoUrl: DEPLOY_GITHUB_APP_REPO_URL,
+    branch: DEPLOY_GITHUB_APP_BRANCH,
+    buildPack: DEPLOY_GITHUB_APP_BUILD_PACK,
+    publishDirectory: DEPLOY_GITHUB_APP_PUBLISH_DIRECTORY,
+    isStatic: DEPLOY_GITHUB_APP_IS_STATIC,
+    appName: DEPLOY_GITHUB_APP_APP_NAME,
   });
   await upsertProduct({
     name: 'API Node.js Starter',
@@ -182,7 +296,7 @@ async function main(): Promise<number> {
     // validation Express réel. La logique générique (résolution de port ADR-038)
     // s'applique ; cette URL est UNIQUEMENT la config produit (jamais codée dans
     // le moteur de provisioning).
-    repoUrl: 'https://github.com/heroku/nodejs-getting-started.git',
+    repoUrl: API_NODE_STARTER_REPO_URL,
     isStatic: false,
     appName: 'api-node-starter',
   });
@@ -220,36 +334,59 @@ async function main(): Promise<number> {
   // 4. SELF-CHECK : résout la chaîne complète de chaque produit ACTIVE visible.
   //    Le provisioning lit EXACTEMENT `product.pack.deploymentModule.server` ;
   //    la chaîne catégorie→pack (recommendedPack) sert de gestion/vitrine.
+  //
+  //    VERDICTS DISTINCTS (logique pure : src/config/catalog-linkage.ts) :
+  //    ✗ broken  = VRAIE erreur de configuration (maillon manquant, serveur
+  //                Coolify incomplet, catégorie sans pack, moduleParams corrompu) ;
+  //    ⚠ pending = chaîne valide MAIS dépôt absent alors que la méthode crée une
+  //                application : le produit ne peut PAS être provisionné tant que
+  //                l'exploitation n'a pas fourni l'URL (variable DEFAULT_REPO_URL
+  //                ou administration) ;
+  //    ✔ ok      = chaîne complète et dépôt configuré (ou inutile pour ce produit).
+  //    L'absence de dépôt n'est donc JAMAIS qualifiée de « produit corrompu »,
+  //    mais elle reste BLOQUANTE : le catalogue n'est pas opérationnel tant que
+  //    chaque produit commandable sait où déployer son application.
   console.log('\n─── AUTO-VÉRIFICATION DE LA LIAISON (Product→Pack→Module→Server) ───');
   const products = await prisma.product.findMany({
     where: { status: ProductStatus.ACTIVE, hidden: false },
     include: {
       pack: { include: { deploymentModule: { include: { server: true } } } },
       category: { include: { recommendedPack: true } },
+      provisionModule: { select: { actions: true } },
     },
   });
-  let failures = 0;
-  for (const p of products) {
-    const srv = p.pack?.deploymentModule?.server ?? null;
-    const hasParams = !!((p.moduleParams as { repoUrl?: string } | null)?.repoUrl);
-    const ok =
-      !!srv &&
-      srv.panelProvider === 'COOLIFY' &&
-      !!srv.apiBaseUrl &&
-      !!srv.apiTokenEnc &&
-      !!p.pack?.deploymentModule &&
-      hasParams;
-    const categoryLinkOk = !!p.category?.recommendedPack;
-    const chain = ok
-      ? `${p.pack?.deploymentModule?.kind ?? '?'} → ${srv.name} (${srv.apiBaseUrl})`
-      : (!p.pack?.deploymentModule ? 'PACK SANS MODULE ✗' : !srv ? 'MODULE SANS SERVEUR ✗' : !hasParams ? 'PRODUIT SANS moduleParams ✗' : 'SERVEUR INCOMPLET ✗');
-    console.log(`  ${ok ? '✔' : '✗'} "${p.name}" → pack="${p.pack?.name}" → ${chain}${categoryLinkOk ? '' : '  | catégorie SANS pack recommandé ✗'}`);
-    if (!ok) failures++;
-    if (!categoryLinkOk) failures++;
+  const verdicts = products.map((p) =>
+    classifyCatalogProduct({
+      name: p.name,
+      moduleParams: p.moduleParams,
+      pack: p.pack,
+      category: p.category,
+      provisionModule: p.provisionModule,
+    }),
+  );
+  for (let i = 0; i < products.length; i++) {
+    const p = products[i];
+    const verdict = verdicts[i];
+    const mark = verdict.status === 'ok' ? '✔' : verdict.status === 'pending' ? '⚠' : '✗';
+    console.log(`  ${mark} "${verdict.name}" → pack="${p.pack?.name ?? '?'}" → ${verdict.reason}`);
+    for (const hint of verdict.hints) console.log(`      → ${hint}`);
   }
-  if (failures === 0) console.log('\n✔ CHAÎNE VALIDE pour tous les produits ACTIVE.');
-  else console.error(`\n✗ ${failures} produit(s) cassé(s) — corriger avant de déclarer opérationnel.`);
-  return failures === 0 ? 0 : 1;
+  const summary = summarizeCatalogLinkage(verdicts);
+  if (summary.exitCode === 0) {
+    console.log(`\n✔ CHAÎNE VALIDE pour les ${summary.ok} produit(s) ACTIVE (dépôt configuré ou inutile).`);
+    return 0;
+  }
+  if (summary.broken > 0) {
+    console.error(`\n✗ ${summary.broken} produit(s) CASSÉ(S) — corriger avant de déclarer opérationnel.`);
+  }
+  if (summary.pending > 0) {
+    console.error(
+      `\n⚠ ${summary.pending} produit(s) NON PROVISIONNABLE(S) — URL de dépôt à fournir ` +
+        '(DEFAULT_REPO_URL à l’installation ou « Application par défaut » dans l’administration).',
+    );
+  }
+  console.error('  Aucun correctif automatique n’est appliqué : aucune configuration n’est inventée.');
+  return summary.exitCode;
 }
 
 main()

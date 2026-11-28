@@ -116,7 +116,7 @@ describe('CustomDomainService — GARDE D’ACTIVATION (fail-closed)', () => {
   it('FQDN posé DIFFÉRENT du FQDN choisi par le client ⇒ custom_domain_not_configured', async () => {
     const { service } = makeService({
       ...ORDER,
-      deployments: [{ id: 'dep1', fqdn: 'autre.codediali.com', coolifyUuid: 'app1' }],
+      deployments: [{ id: 'dep1', fqdn: 'autre.example.test', coolifyUuid: 'app1' }],
     });
     await expect(service.activationBlocker('ord1')).resolves.toEqual({
       reason: 'custom_domain_not_configured',

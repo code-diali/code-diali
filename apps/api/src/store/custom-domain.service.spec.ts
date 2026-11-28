@@ -314,7 +314,7 @@ describe('CustomDomainService — PREUVE COMPLÈTE (résolution A + publication)
 
   it('commandes SANS domaine personnalisé ⇒ refus (aucune vérification inutile)', async () => {
     const { service } = makeService({
-      order: { id: 'ord2', domainType: 'FREE_SUBDOMAIN', domainValue: 'x.codediali.com' },
+      order: { id: 'ord2', domainType: 'FREE_SUBDOMAIN', domainValue: 'x.example.test' },
     });
     await expect(service.proveAndUpdate('ord2')).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -519,8 +519,8 @@ describe('CustomDomainService — CHANGEMENT DE DOMAINE (client propriétaire)',
 
   it('domaine de la PLATEFORME ⇒ refus explicite', async () => {
     const { service, prisma } = makeService({ order: { ...ORDER } });
-    prisma.domain.findMany.mockResolvedValue([{ name: 'codediali.com' }]);
-    await expect(service.changeDomain('ord1', 'mon.codediali.com')).rejects.toBeInstanceOf(
+    prisma.domain.findMany.mockResolvedValue([{ name: 'example.test' }]);
+    await expect(service.changeDomain('ord1', 'mon.example.test')).rejects.toBeInstanceOf(
       BadRequestException,
     );
     expect(prisma.order.update).not.toHaveBeenCalled();
@@ -535,7 +535,7 @@ describe('CustomDomainService — CHANGEMENT DE DOMAINE (client propriétaire)',
 
   it('commande hors périmètre (sous-domaine gratuit) ⇒ refus, AUCUN changement', async () => {
     const { service, prisma } = makeService({
-      order: { id: 'ord2', domainType: 'FREE_SUBDOMAIN', domainValue: 'x.codediali.com' },
+      order: { id: 'ord2', domainType: 'FREE_SUBDOMAIN', domainValue: 'x.example.test' },
     });
     await expect(service.changeDomain('ord2', 'mon-site.fr')).rejects.toBeInstanceOf(
       BadRequestException,
@@ -561,10 +561,10 @@ describe('CustomDomainService — RÉSERVATION (unicité croisée)', () => {
 
   it('domaine de la PLATEFORME ⇒ platform_owned', async () => {
     const { service, prisma } = makeService();
-    prisma.domain.findMany.mockResolvedValue([{ name: 'codediali.com' }]);
-    await expect(service.checkAvailability('mon.codediali.com')).resolves.toEqual({
+    prisma.domain.findMany.mockResolvedValue([{ name: 'example.test' }]);
+    await expect(service.checkAvailability('mon.example.test')).resolves.toEqual({
       available: false,
-      fqdn: 'mon.codediali.com',
+      fqdn: 'mon.example.test',
       reason: 'platform_owned',
     });
   });

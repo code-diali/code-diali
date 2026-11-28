@@ -136,7 +136,8 @@ reste un détail d'implémentation interne (jamais exposé aux clients finaux).
    uniquement si aucun pin résiduel existe, cf. §Limites).
 3. **Variables d'environnement de la ressource** : reprendre les valeurs
    runtime de `deploy/.env.example` (PG_*, JWT_SECRET, ENCRYPTION_KEY, URLs,
-   TRUST_PROXY). `COMPOSE_PROJECT_NAME` = UUID de la ressource Coolify.
+   TRUST_PROXY, `DEFAULT_REPO_URL` — optionnelle, dépôt « guide » par défaut).
+   `COMPOSE_PROJECT_NAME` = UUID de la ressource Coolify.
    **Identification des conteneurs par LABELS, jamais par nom** : chaque
    conteneur compose porte `com.docker.compose.project=<UUID>` et
    `com.docker.compose.service=<service>` (filtres `docker ps --filter
@@ -215,7 +216,7 @@ reste un détail d'implémentation interne (jamais exposé aux clients finaux).
   la version demandée** — vérifier/aligner le champ dans l'UI **après Save et avant
   Redeploy**, puis confirmer le SHA réellement servi (étape 7). Le pin vit
   **hors Git** → il appartient à la **procédure versionnée (étape 7)**, jamais à une
-  étape de réparation manuelle courante. Preuve : déploiement `0ahbmg0pu…`
+  étape de réparation manuelle courante. Preuve : déploiement `plchdep02…`
   21/10 00:17:38Z = Success sur `1200ad44593…`.
 
 - **Prérequis commerciaux distincts NON validés** : domaine réel, SMTP d'envoi,
@@ -285,6 +286,135 @@ Les appels **réels** Stripe/panel/DNS/SMTP ne sont jamais exercés (interdits G
 **Pas de seconde installation systemd/PM2** : Coolify gère le redémarrage des
 conteneurs. Aucune unité systemd ni process PM2 n'est fourni ni requis.
 
+## Mode autonome (VPS dédié) — HTTPS public `:443` + port interne piloté par l'admin
+
+Ce mode est **optionnel** et **ne touche pas** à la stack Coolify :
+`deploy/docker-compose.yml` reste inchangé (aucun `ports:`, aucun service proxy).
+Le mode autonome n'existe que dans l'override `deploy/docker-compose.standalone.yml`,
+sous le **profil compose `standalone`** — Coolify ne charge jamais cet override.
+
+### Architecture
+
+```
+Internet ──:443/:80──> cdiali-edge (Caddy, TLS)
+                         └──> cdiali-internal (Caddy, port d'écoute INTERNE, jamais publié sur l'hôte)
+                                └──> web:3000 ──> api:3001
+```
+
+- `:443` est le **seul** port public : il n'est **jamais** modifié par l'admin.
+- Le **port d'écoute interne** (3443 par défaut) est le seul paramètre pilotable
+  par l'admin : `PATCH /api/admin/proxy/internal-port` (rôle ADMIN). L'API n'est
+  **jamais** redémarrée ⇒ sessions, cookies et redirections d'authentification
+  survivent au basculement.
+- Le port interne n'est **pas** publié sur l'hôte : il n'existe que dans le
+  réseau Docker (le conteneur `internal` n'a aucun `ports:`).
+
+### Détection du mode (défensive, POSITIVE)
+
+Le mode autonome est actif si et **seulement si** :
+
+1. `INSTALL_MODE=standalone` est présent dans l'environnement de l'API, **et**
+2. le fichier marqueur (`/etc/code-diali/state/install-mode`) contient exactement `standalone`.
+
+Un seul des deux ⇒ mode **géré** : aucun proxy autonome ne démarre, les
+conteneurs `edge`/`internal` restent **inertes** (aucun port ouvert) et le
+`PATCH` admin répond **409**. Le mode n'est jamais déduit d'une absence de
+variable. Trois niveaux de garde : profil compose, marqueur runtime
+(edge + internal + API), refus API en mode géré.
+
+### Installation
+
+```bash
+cd deploy
+bash scripts/install-standalone.sh --dry-run          # 1. relire le plan
+bash scripts/install-standalone.sh                    # 2. installer
+```
+
+Options : `--internal-port <1024-65535>`, `--tls-mode internal|acme|custom`,
+`--hostname <domaine>`, `--edge-host <IP|hôte>`, `--state-dir <dossier>`.
+
+Le script écrit/actualise `deploy/.env` (idempotent), crée le marqueur, puis
+démarre `docker compose -f docker-compose.yml -f docker-compose.standalone.yml
+--profile standalone up -d --build` et vérifie : santé API, edge `running`,
+sonde HTTPS locale.
+
+### TLS — ce qui est réellement garanti
+
+| Mode | Certificat | Prérequis | Avertissement navigateur |
+|---|---|---|---|
+| `internal` (défaut) | **auto-signé**, SAN = `EDGE_HOST` | aucun | **oui** — ce n'est PAS un certificat public |
+| `acme` | **public** (Let's Encrypt) | domaine + DNS + `:80`/`:443` joignables | non |
+| `custom` | fourni par l'exploitant (`fullchain.pem` + `privkey.pem` dans `deploy/standalone/certs/`) | fichiers valides | selon le certificat |
+
+- **Une IP nue ne peut pas obtenir de certificat public** : `acme` exige un
+  domaine. Aucun certificat public n'est revendiqué dans les autres modes.
+- Le certificat auto-signé est **chargé explicitement** par Caddy (et non
+  obtenu via son autorité interne) : c'est la seule façon de le servir aux
+  clients qui **n'envoient pas de SNI** (connexion directe par IP). Avec un
+  site nommé (`https://<ip>`), Caddy ne trouve aucun certificat pour une
+  connexion sans SNI et le handshake échoue (TLS alert 80) — comportement
+  **mesuré localement**, pas supposé.
+- Renouvellement : `internal` → certificat régénéré automatiquement s'il est
+  absent ou expire dans < 30 jours (job d'initialisation, validité 10 ans) ;
+  `acme` → renouvellement automatique par Caddy ; `custom` → renewal à la
+  charge de l'exploitant (remplacer les fichiers puis redémarrer l'edge).
+
+### Basculement du port interne (procédure admin)
+
+1. L'admin appelle `PATCH /api/admin/proxy/internal-port` (`{ "port": 4555 }`).
+2. L'API valide (bornes 1024-65535, ports réservés `[80,443,3000,3001,5432,2019]`,
+   port déjà occupé) et persiste le port demandé (source de vérité : Prisma,
+   table `InternalPortSetting`).
+3. La demande est publiée sur le volume de transport (`internal-port.request`).
+4. `cdiali-internal` ouvre le **nouveau** port **en conservant l'ancien**, puis
+   publie `internal-port.active`.
+5. `cdiali-edge` sonde le nouveau port, réécrit son upstream, puis publie
+   `internal-port.applied`.
+6. L'ancien port n'est fermé qu'**après** confirmation de `applied`. En cas
+   d'échec, `internal-port.error` est publié, l'upstream public **ne bouge pas**
+   et l'API bascule la ligne en `FAILED`.
+
+Lecture de l'état réel : `GET /api/admin/proxy/internal-port` (ADMIN) →
+`{ mode, modeReason, editable, publicPort, internalPort: { desired, active,
+applied, status, lastError }, chain }`. L'UI : `/manager/ports` (menu
+« Ports & proxy public »), en lecture seule en mode géré.
+
+### Persistance et redémarrage
+
+- Le port demandé est **en base** ; au démarrage de l'API, une demande restée
+  `PENDING` est **re-publiée** sur le volume de transport (auto-réconciliation)
+  et la chaîne edge/internal rejoue le basculement.
+- Les conteneurs `edge`/`internal` relisent `internal-port.active`/`applied` au
+  démarrage : le service HTTPS public est restauré sur le dernier port appliqué.
+- Les certificats ACME sont persistés dans les volumes `cdiali-edge-data` /
+  `cdiali-edge-config` ; le certificat auto-signé dans `cdiali-edge-certs`.
+
+### Isolation Coolify (garantie, contrôlée automatiquement)
+
+- `deploy/docker-compose.yml` est **inchangé** : aucun service `cdiali-edge`,
+  `cdiali-internal`, `cdiali-proxy-init`, aucun `ports:`.
+- L'override autonome porte `profiles: ["standalone"]` (edge, internal et le
+  job one-shot d'initialisation) : sans `--profile standalone`,
+  `docker compose config --services` ne liste **aucun** service autonome.
+- Les conteneurs edge/internal vérifient eux-mêmes le marqueur au démarrage et
+  restent **inertes** si la détection n'est pas positive.
+- Contrôle automatisé : `deploy/tests/run-standalone-switch-test.sh`.
+
+### Test local du mécanisme (aucun VPS, aucun Coolify)
+
+```bash
+bash deploy/tests/run-standalone-switch-test.sh
+```
+
+Le harnais (Caddy + stub web, ports hôte **18443/18080** pour ne pas entrer en
+conflit avec 443) prouve : port initial, HTTPS public joignable, ouverture du
+nouveau port en conservant l'ancien, bascule d'upstream, fermeture de l'ancien
+port, HTTPS **sans coupure** pendant et après la bascule, port occupé ⇒
+`internal-port.error` **sans** déplacer l'upstream, **persistance après
+redémarrage** des conteneurs, et **isolation** de la stack Coolify.
+
+
+
 ## Variables : build vs runtime
 
 | Variable | Moment | Portée | Secret ? |
@@ -294,9 +424,23 @@ conteneurs. Aucune unité systemd ni process PM2 n'est fourni ni requis.
 | `PUBLIC_API_BASE` | runtime (API) | pages de paiement hébergées | non |
 | `PUBLIC_BASE_URL`, `WEB_ORIGIN` | runtime (API) | liens/CORS | non |
 | `TRUST_PROXY` | runtime (API) | confiance X-Forwarded-For (derrière Coolify : `uniquelocal`) | non |
+| `DEFAULT_REPO_URL` | runtime (API — seeds) | dépôt « guide » (SPA buildable) pré-rempli pour les produits **sans dépôt propre** | non (URL publique) |
 | `DATABASE_URL` | runtime | API → PostgreSQL | **oui** (mot de passe) |
 | `JWT_SECRET`, `ENCRYPTION_KEY` | runtime | API | **oui** |
 | `PG_USER`/`PG_PASSWORD`/`PG_DB` | runtime | compose → PostgreSQL | mot de passe = **oui** |
+
+**`DEFAULT_REPO_URL` est OPTIONNELLE au niveau PLATEFORME et n'a AUCUNE valeur par
+défaut** : elle désigne le dépôt « guide » pré-rempli à la première commande des
+produits qui n'ont pas de dépôt propre (seeds `store`/`catalogue`). Absente ou vide
+⇒ **aucun dépôt n'est pré-rempli** (le champ « Application par défaut » reste vide,
+l'admin le renseigne) — le code n'impose jamais un dépôt particulier.
+En revanche, **au niveau PRODUIT**, tout produit dont la méthode de provisioning
+crée une application (CREATE_APP) a besoin d'une URL de dépôt : elle est fournie
+soit par `DEFAULT_REPO_URL`, soit par le dépôt propre du produit (seed), soit par
+l'administration. Tant qu'elle manque : le seed catalogue signale le produit
+« non provisionnable » (code de sortie non nul), le **checkout refuse la commande**
+(409 — aucune commande, aucun paiement) et le provisioning n'active JAMAIS une
+commande sans application prouvée. Voir § « Dépôt de départ par produit ».
 
 **`NEXT_PUBLIC_API_URL` n'est PAS modifiable au runtime** : elle est inlinée au
 build dans le bundle navigateur ; tout changement exige un **rebuild** du
@@ -309,6 +453,62 @@ nom de service compose (`http://api:3001`).
 Aucun secret dans les images, arguments de build, dépôt ou journaux : voir
 `deploy/.env.example`. Copier vers `deploy/.env` (mode `0600`) hors Git, ou
 injecter via Coolify.
+
+## Dépôt de départ par produit (contrat de provisioning)
+
+Chaque produit d'hébergement a un **contrat de dépôt** propre : le dépôt sert de
+point de départ à la première commande (application Coolify). Le dépôt est lu
+dans `product.moduleParams` (`repoUrl`, `branch`, `buildPack`,
+`publishDirectory`, `isStatic`).
+
+| Produit | Dépôt de départ | Source | Branche | Build pack | Publication | Runtime servi |
+|---|---|---|---|---|---|---|
+| « Deploy my GitHub App » — slug `deploy-github-app` (alias historique « GitHub App Deploy » : **une seule ligne**, résolue par slug) | dépôt public de démonstration | seed (propre au produit, contrat imposé) | `master` | `static` | dépôt servi brut | statique |
+| « API Node.js Starter » (backend) | dépôt de démonstration Node/Express | seed (propre au produit) | `main` | `nixpacks` | — | serveur Node (port résolu) |
+| « Site Statique Premium » | dépôt **guide buildable** (SPA) | `DEFAULT_REPO_URL` **ou** administration | `main` | `nixpacks` | `/dist` | statique |
+| « Plan Gratuit » | dépôt **guide buildable** (SPA) | `DEFAULT_REPO_URL` **ou** administration | `main` | `nixpacks` | `/dist` | statique |
+
+Règles du contrat :
+
+1. **Un dépôt unique ne peut pas servir les trois familles** : une SPA buildée
+   (`/dist`) ne peut pas faire office de backend Node, et un dépôt statique brut
+   n'a pas de build. `DEFAULT_REPO_URL` sert donc les produits **sans dépôt
+   propre** ; elle n'est jamais imposée aux autres.
+2. `DEFAULT_REPO_URL` est **optionnelle au niveau plateforme** (aucune valeur par
+   défaut, aucun dépôt inventé) mais **obligatoire au niveau de chaque produit
+   qui crée une application** : l'URL est fournie par la variable, par le dépôt
+   propre du produit, ou par l'administration.
+3. **Tant qu'un tel produit n'est pas provisionnable** — dépôt manquant **ou**
+   chaîne d'hébergement incomplète (pack → module de déploiement → serveur
+   COOLIFY configuré) :
+   - le seed catalogue l'affiche `⚠ non provisionnable` (dépôt absent) ou
+     `✗ cassé` (maillon manquant) et renvoie un **code de sortie non nul** (le
+     catalogue n'est pas opérationnel) ;
+   - le **checkout refuse la commande** (**409**, dans les **deux** modes C3 ON
+     et OFF : aucune commande, aucun paiement, aucune réservation, refus
+     **avant** la transaction) ;
+   - le provisioning **n'active jamais** la commande sans application réellement
+     créée et prouvée (elle reste `PROVISIONING`, avec un message explicite).
+   - un produit qui ne crée **pas** d'application (DNS/SSL seuls — ex. « Managed
+     WP », « Installation Fees ») n'exige **ni pack ni dépôt** : il n'est jamais
+     signalé « cassé » à tort.
+4. **Correction et reprise** : renseigner `DEFAULT_REPO_URL` puis relancer
+   `npm run db:seed:catalog`, **ou** renseigner l'URL dans l'administration
+   (produit → onglet « Boutique » → « Application par défaut »). Le seed
+   **préserve** un dépôt déjà configuré par l'administration (il ne l'efface
+   jamais). Une commande restée `PROVISIONING` se relance via
+   `POST /admin/store/provisioning/orders/:id/provision` (relance idempotente).
+5. **Représentation unique** : `repoUrl` absent = « non configuré » ; une URL
+   renseignée est validée (http/https) et stockée nettoyée ; vider le champ
+   supprime la clé (jamais de chaîne vide en base).
+6. **Ordre des seeds et idempotence** : `pnpm db:seed:store` **puis**
+   `pnpm db:seed:catalog` (le catalogue crée/rattache les packs au module B).
+   Les deux seeds écrivent la **même** ligne produit (clé = **slug**), avec les
+   **mêmes** valeurs partagées : un rejeu **ne renomme, ne recâble et ne
+   restaure** rien (écriture minimale : seuls les champs réellement différents
+   sont réécrits) et un dépôt configuré par l'administration est **préservé** —
+   sauf pour les produits au **contrat imposé** (démo 1 clic, backend Node),
+   dont le dépôt fait partie du contrat fonctionnel et est donc réimposé.
 
 ## Contrôles préalables — exécution réelle, pas déclarative (GO V4)
 

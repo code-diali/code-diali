@@ -253,6 +253,11 @@ export class ProvisioningService {
         product: {
           include: {
             provisionModule: true,
+            // NB : `moduleParams` (contrat de dépôt du produit — URL de dépôt) est
+            // un scalaire : il est DÉJÀ retourné par l'`include` (Prisma 6 n'accepte
+            // que les RELATIONS dans `include`). Il sert à distinguer « dépôt
+            // absent » de « serveur non configuré » dans le diagnostic de
+            // non-activation (message administrateur).
             pack: { include: { deploymentModule: { include: { server: true } } } },
           },
         },
@@ -482,6 +487,12 @@ export class ProvisioningService {
     // L'app a été réellement créée si actionCreateApp a retourné un appUuid (l'uuid
     // Coolify est threadé sur l'ensemble des steps). Robustesse : pas de re-query.
     const appCreated = !!appUuid;
+    // Diagnostic PRÉCIS pour l'administrateur : l'absence d'application vient
+    //-elle de l'absence d'URL de dépôt (configuration produit) ou d'un serveur
+    // non configuré (chaîne d'hébergement) ?
+    const productParams = (order.product.moduleParams ?? {}) as Record<string, unknown>;
+    const repoUrlMissing =
+      typeof productParams.repoUrl !== 'string' || !productParams.repoUrl.trim();
 
     // 1) Produit censé créer une app mais AUCUNE app créée (create_app FAILED ou ignoré) →
     //    JAMAIS ACTIVE. L'Order reste PROVISIONING pour relance admin. Aucun email.
@@ -491,7 +502,9 @@ export class ProvisioningService {
     if (hasCreateAction && !appCreated) {
       const reason = createFailed
         ? 'La création de l’application a échoué — relance requise.'
-        : 'Aucune application créée (prérequis serveur/repo manquants ?) — relance requise.';
+        : repoUrlMissing
+          ? 'Aucune application créée : aucune URL de dépôt configurée pour ce produit — renseignez-la dans l’administration (« Application par défaut »), puis relancez.'
+          : 'Aucune application créée (serveur non configuré) — corrigez la configuration du produit puis relancez.';
       await this.setOrderStatus(orderId, OrderStatus.PROVISIONING, reason);
       await this.audit.record({
         action: 'provision.app_not_created',
@@ -2645,7 +2658,14 @@ export class ProvisioningService {
     // Sans repoUrl, on ne peut pas créer d'app Coolify — on considère le produit
     // comme « sans app » (ex. pack WordPress géré déjà provisionné ailleurs).
     if (!repoUrl) {
-      return { message: 'Produit sans repoUrl — création Coolify ignorée.' };
+      // Pas de dépôt ⇒ AUCUNE application. La step est tracée avec un message
+      // explicite, mais l'ordre ne peut PAS devenir ACTIVE (garde « app
+      // réellement créée » + proof-gate) : la commande reste PROVISIONING et
+      // reste REPRENABLE après correction de la configuration du produit.
+      return {
+        message:
+          'Produit sans URL de dépôt — application NON créée (configuration administrateur requise : renseigner l’URL du dépôt du produit).',
+      };
     }
     const branch = typeof params.branch === 'string' && params.branch.trim() ? String(params.branch).trim() : 'main';
     const buildPack = typeof params.buildPack === 'string' ? String(params.buildPack) : 'nixpacks';

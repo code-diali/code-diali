@@ -1,0 +1,96 @@
+# Code Diali — HARNais de test du basculement de port (mode autonome).
+#
+# ⚠️ Ce harnais est un TEST : il ne démarre QUE Caddy + un stub web, jamais la
+# stack applicative (Postgres/API/Next). Il sert à prouver le MÉCANISME réel :
+#
+#   1. le listener interne écoute le port initial et publie `active` ;
+#   2. une demande `internal-port.request` (écrite par l'API dans le harness)
+#      fait ouvrir le NOUVEAU port en conservant l'ancien ;
+#   3. l'edge bascule son upstream et publie `applied` ;
+#   4. le listener ferme alors l'ancien port ;
+#   5. un port déjà occupé produit `internal-port.error` SANS casser le
+#      routage public (l'edge reste sur l'ancien port).
+#
+# Les ports hôte sont décalés (18443/18080) pour ne pas entrer en conflit avec
+# un 443 déjà occupé sur la machine hôte.
+name: cdiali-standalone-switch-test
+
+services:
+  # Stub de l'application (remplace `web:3000`).
+  web-stub:
+    image: caddy:2-alpine
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    volumes:
+      - ./standalone-switch/web-stub.Caddyfile:/etc/caddy/Caddyfile:ro
+    restart: "no"
+
+  # Listener interne (mêmes scripts et même contrat que la production).
+  cdiali-internal:
+    image: caddy:2-alpine
+    entrypoint: ["/bin/sh", "/opt/code-diali/internal-entrypoint.sh"]
+    environment:
+      INSTALL_MODE: standalone
+      PROXY_STATE_DIR: /var/lib/code-diali/proxy
+      PROXY_MODE_MARKER: /etc/code-diali/state/install-mode
+      PROXY_DEFAULT_INTERNAL_PORT: "${PROXY_INTERNAL_PORT:-3443}"
+      WEB_UPSTREAM: web-stub:3000
+      PROXY_POLL_SECONDS: "1"
+    volumes:
+      - proxy-state:/var/lib/code-diali/proxy
+      - ${STANDALONE_STATE_DIR:?STANDALONE_STATE_DIR obligatoire}:/etc/code-diali/state:ro
+      - ../standalone/internal-entrypoint.sh:/opt/code-diali/internal-entrypoint.sh:ro
+    depends_on:
+      web-stub:
+        condition: service_started
+    restart: "no"
+
+  # Génération du certificat AUTO-SIGNÉ (équivalent du job d'initialisation de
+  # la stack de production, qui utilise l'image API + OpenSSL).
+  certgen:
+    image: alpine:3.20
+    entrypoint: ["sh", "-c", "apk add --no-cache openssl >/dev/null 2>&1 && mkdir -p /certs/generated && { [ -f /certs/generated/cert.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -keyout /certs/generated/key.pem -out /certs/generated/cert.pem -days 30 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'; }"]
+    volumes:
+      - edge-certs:/certs/generated
+    restart: "no"
+
+  # Edge public (port public 443 dans le conteneur, publié sur 18443 côté hôte).
+  cdiali-edge:
+    image: caddy:2-alpine
+    entrypoint: ["/bin/sh", "/opt/code-diali/edge-entrypoint.sh"]
+    environment:
+      INSTALL_MODE: standalone
+      PROXY_STATE_DIR: /var/lib/code-diali/proxy
+      PROXY_MODE_MARKER: /etc/code-diali/state/install-mode
+      PROXY_DEFAULT_INTERNAL_PORT: "${PROXY_INTERNAL_PORT:-3443}"
+      PROXY_INTERNAL_HOST: cdiali-internal
+      EDGE_TLS_MODE: internal
+      EDGE_HOST: localhost
+      EDGE_SELF_CERT_DIR: /certs/generated
+      PROXY_POLL_SECONDS: "1"
+    ports:
+      - "${EDGE_PUBLIC_PORT:-18443}:443"
+      - "${EDGE_HTTP_PORT:-18080}:80"
+    volumes:
+      - proxy-state:/var/lib/code-diali/proxy
+      - ${STANDALONE_STATE_DIR:?STANDALONE_STATE_DIR obligatoire}:/etc/code-diali/state:ro
+      - ../standalone/edge-entrypoint.sh:/opt/code-diali/edge-entrypoint.sh:ro
+      - edge-certs:/certs/generated:ro
+    depends_on:
+      cdiali-internal:
+        condition: service_started
+      certgen:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # « API » de test : écrit la demande de basculement dans le volume de
+  # transport, exactement comme le fait l'API (mêmes clés, mêmes fichiers).
+  writer:
+    image: alpine:3.20
+    command: ["sh", "-c", "sleep 3600"]
+    volumes:
+      - proxy-state:/var/lib/code-diali/proxy
+    restart: "no"
+
+volumes:
+  proxy-state:
+  edge-certs:

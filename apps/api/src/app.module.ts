@@ -22,6 +22,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
 import { BrandingModule } from './branding/branding.module';
 import { StoreModule } from './store/store.module';
 import { WalletModule } from './wallet/wallet.module';
+import { ProxyModule } from './proxy/proxy.module';
 import { PaymentsModule } from './payments/payments.module';
 import { loadAppConfig } from './config/configuration';
 
@@ -56,6 +57,9 @@ import { loadAppConfig } from './config/configuration';
     StoreModule,
     WalletModule,
     PaymentsModule,
+    // GO D5 — pilotage admin du port d'écoute interne du mode autonome.
+    // Inerte en mode géré (Coolify) : lecture seule, PATCH refusé (409).
+    ProxyModule,
   ],
 })
 export class AppModule {}

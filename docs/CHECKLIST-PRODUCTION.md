@@ -226,6 +226,15 @@
       `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL` = domaine public.
 - [ ] Flags laissés **OFF** au premier démarrage (C2/C3/C4, sweeps, réconciliateur) sauf
       décision explicite documentée.
+- [ ] **Dépôt de départ par produit** (avant ouverture de la boutique) : chaque
+      produit dont la méthode de provisioning crée une application (CREATE_APP)
+      dispose d'une URL de dépôt — soit `DEFAULT_REPO_URL` (SPA buildable :
+      « Plan Gratuit », « Site Statique Premium »), soit le dépôt propre du produit
+      (démo 1 clic, backend Node), soit l'administration (produit → « Boutique » →
+      « Application par défaut »). Tant qu'un dépôt manque, le **checkout refuse
+      la commande** (aucun paiement) : le vérifier par
+      `cd apps/api && npm run db:seed:catalog` ⇒ **exit 0**, aucun produit
+      « non provisionnable ». Cf. `deploy/README.md` § « Dépôt de départ par produit ».
 - [ ] `NODE_ENV=production` (coupe/refuse le simulateur — double protection vérifiée).
 - [ ] Stripe : **catégorie B** = compte **test** créé, clés saisies via
       `/manager/moyens-paiement` (en base, chiffrées) ; webhook `whsec_` + URL publique

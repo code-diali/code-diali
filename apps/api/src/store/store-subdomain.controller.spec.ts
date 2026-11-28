@@ -50,12 +50,12 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
       freeSubdomainRule: rule(['dom-a', 'dom-b']),
     });
     mockPrisma.domain.findMany.mockResolvedValue([
-      { id: 'dom-a', name: 'codediali.com' },
+      { id: 'dom-a', name: 'example.test' },
       { id: 'dom-b', name: 'example.invalid' },
     ]);
     mockCloudflare.checkSubdomainAvailability.mockResolvedValue({
       available: true,
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
     });
     const out = await controller.check('203.0.113.10', dto({ requestedDomainId: 'dom-a' }));
     expect(mockCloudflare.checkSubdomainAvailability).toHaveBeenCalledWith('monapp', 'dom-a');
@@ -67,7 +67,7 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
     mockPrisma.product.findUnique.mockResolvedValue({
       freeSubdomainRule: rule(['dom-a']),
     });
-    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'codediali.com' }]);
+    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'example.test' }]);
     const out = await controller.check('203.0.113.10', dto({ requestedDomainId: 'dom-z' }));
     expect(out).toEqual({ available: false, fqdn: 'monapp.…', reason: 'invalid' });
     expect(mockCloudflare.checkSubdomainAvailability).not.toHaveBeenCalled();
@@ -78,7 +78,7 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
       freeSubdomainRule: rule(['dom-a', 'dom-b']),
     });
     mockPrisma.domain.findMany.mockResolvedValue([
-      { id: 'dom-a', name: 'codediali.com' },
+      { id: 'dom-a', name: 'example.test' },
       { id: 'dom-b', name: 'example.invalid' },
     ]);
     mockPrisma.cloudflareSetting.findFirst.mockResolvedValue({ rootDomainId: 'dom-b' });
@@ -96,7 +96,7 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
       freeSubdomainRule: rule(['dom-a', 'dom-b']),
     });
     mockPrisma.domain.findMany.mockResolvedValue([
-      { id: 'dom-a', name: 'codediali.com' },
+      { id: 'dom-a', name: 'example.test' },
       { id: 'dom-b', name: 'example.invalid' },
     ]);
     mockPrisma.cloudflareSetting.findFirst.mockResolvedValue({ rootDomainId: null });
@@ -108,11 +108,11 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
 
   it('racine UNIQUE éligible → utilisée sans ambiguïté (le [0] est prouvé unique)', async () => {
     mockPrisma.product.findUnique.mockResolvedValue({ freeSubdomainRule: rule(['dom-a']) });
-    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'codediali.com' }]);
+    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'example.test' }]);
     mockPrisma.cloudflareSetting.findFirst.mockResolvedValue({ rootDomainId: null });
     mockCloudflare.checkSubdomainAvailability.mockResolvedValue({
       available: true,
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
     });
     const out = await controller.check('203.0.113.10', dto());
     expect(mockCloudflare.checkSubdomainAvailability).toHaveBeenCalledWith('monapp', 'dom-a');
@@ -130,10 +130,10 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
 
   it('allowedDomainIds=[] ⇒ toutes les racines ACTIVE (le findMany ne filtre pas par id)', async () => {
     mockPrisma.product.findUnique.mockResolvedValue({ freeSubdomainRule: rule([]) });
-    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'codediali.com' }]);
+    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'example.test' }]);
     mockCloudflare.checkSubdomainAvailability.mockResolvedValue({
       available: true,
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
     });
     await controller.check('203.0.113.10', dto());
     const where = mockPrisma.domain.findMany.mock.calls[0][0].where;
@@ -145,23 +145,23 @@ describe('StoreSubdomainController.check — Phase 4 (multi-domaines)', () => {
     mockPrisma.product.findUnique.mockResolvedValue({
       freeSubdomainRule: rule(['dom-a']),
     });
-    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'codediali.com' }]);
+    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'example.test' }]);
     mockCloudflare.checkSubdomainAvailability.mockResolvedValue({
       available: false,
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
     });
     const out = await controller.check('203.0.113.10', dto({ requestedDomainId: 'dom-a' }));
-    expect(out).toEqual({ available: false, fqdn: 'monapp.codediali.com', reason: 'taken' });
+    expect(out).toEqual({ available: false, fqdn: 'monapp.example.test', reason: 'taken' });
   });
 
   // V1 (M10) — chaque appel public déclenche une requête LIVE Cloudflare :
   // sans throttle, un visiteur anonyme consomme le quota API et énumère.
   it('rate-limit par IP : au-delà de la limite → 429 SANS appel Cloudflare ; une autre IP n’est pas pénalisée', async () => {
     mockPrisma.product.findUnique.mockResolvedValue({ freeSubdomainRule: rule([]) });
-    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'codediali.com' }]);
+    mockPrisma.domain.findMany.mockResolvedValue([{ id: 'dom-a', name: 'example.test' }]);
     mockCloudflare.checkSubdomainAvailability.mockResolvedValue({
       available: true,
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
     });
     for (let i = 0; i < RATE.subdomainCheck.limit; i++) {
       await controller.check('198.51.100.7', dto());

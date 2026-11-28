@@ -123,7 +123,10 @@ export function StoreSettingsDrawer({
       if (!r1.ok) return toast.error(apiError(r1, 'Échec de l’enregistrement des réglages.'));
       const r2 = await updateProduct(token, product.id, {
         moduleParams: {
-          repoUrl: repoUrl.trim() || '',
+          // Champ vidé = SUPPRESSION explicite de la configuration : l'API
+          // retire la clé `repoUrl` (elle n'enregistre jamais de chaîne vide).
+          // Champ renseigné = URL validée (http/https) puis stockée nettoyée.
+          repoUrl: repoUrl.trim(),
           branch: branch.trim() || '',
           buildPack: buildPack.trim() || '',
           publishDirectory: publishDirectory.trim() || '',
@@ -246,12 +249,25 @@ export function StoreSettingsDrawer({
         </span>
       </div>
       <div className="stack" style={{ gap: 14 }}>
-        <Field label="URL du dépôt / site à déployer" required>
+        <Field label="URL du dépôt / site à déployer">
           <Input
             value={repoUrl}
             onChange={(e) => setRepoUrl(e.target.value)}
-            placeholder="https://github.com/merrabii/Code-Diali-Guide-de-Demarrage.git"
+            placeholder="https://github.com/organisation/depot.git"
           />
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            Dépôt appliqué à la première commande de ce produit. URL absolue http(s) attendue
+            (ex. <b>https://github.com/organisation/depot.git</b>). Champ vidé = configuration
+            supprimée : la clé n’est plus enregistrée. Valeur par défaut d’installation : variable
+            d’environnement <b>DEFAULT_REPO_URL</b> (ou dépôt propre au produit défini par le seed).
+          </div>
+          {!repoUrl.trim() && (
+            <div className="alert warn" style={{ fontSize: 12, marginTop: 8 }}>
+              <b>Aucun dépôt configuré.</b> Ce produit ne pourra pas être provisionné : les
+              commandes seront refusées au checkout (aucun paiement enregistré) tant qu’une URL de
+              dépôt n’est pas renseignée ici.
+            </div>
+          )}
         </Field>
         <div className="grid-form" style={{ gap: 10 }}>
           <Field label="Branche">

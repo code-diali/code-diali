@@ -1,0 +1,4 @@
+# Stub de l'application pour le harnais de basculement (remplace `web:3000`).
+:3000 {
+	respond "CODE_DIALI_STUB_OK" 200
+}

@@ -1,6 +1,6 @@
 # AUDIT FONCTIONNEL — CODE DIALI / iCode HOST PRO — « PRODUCTION READY » (2026-10-24)
 
-**Responsable produit :** Code Diali ERRABII — **Réalisé par :** audit en lecture seule (OpenCode, modèle GLM-5.3)
+**Responsable produit :** Code Diali — **Réalisé par :** audit en lecture seule (OpenCode, modèle GLM-5.3)
 **Date :** 24/10/2026 — **Périmètre :** worktree `<LOCAL_WORKSPACE>` (branche `dev/next`, commit `8dcbc9e24fdc2c27db35628da9263277d7775058`), backend `apps/api` + frontend `apps/web` + configuration/exploitation `deploy/` + documentation.
 **Statut du rapport :** constat, PAS une autorisation de mise en production. Aucune modification du code, aucune configuration, aucun déploiement, aucun commit, aucun push. Seule écriture : ce rapport (chemin autorisé).
 
@@ -21,7 +21,7 @@
 | `git status --short` AVANT audit | vide (arbre propre) | — | relevé |
 | `git status --short` APRÈS audit | `?? docs/AUDIT-FONCTIONNEL-PRODUCTION-READY-20261024.md` (seul fichier créé, non stagé) | — | relevé |
 
-**Nature du commit audité** : `8dcbc9e` (Code Diali ERRABII, 24/10/2026, « docs(restauration): test de restauration PostgreSQL du backup reussi (24/10/2026) — rapport + statuts CHECKLIST/PLAN/CHANGELOG/PROJECT_STATUS ») modifie 5 fichiers de documentation. **Il documente la validation isolée d'une restauration PostgreSQL et ne prouve PAS que l'application complète peut être restaurée de bout en bout** (voir `docs/RAPPORT-RESTAURATION-BACKUP-20261024.md` §0 : niveaux 3 et 4 NON TESTÉS).
+**Nature du commit audité** : `8dcbc9e` (24/10/2026, « docs(restauration): test de restauration PostgreSQL du backup reussi (24/10/2026) — rapport + statuts CHECKLIST/PLAN/CHANGELOG/PROJECT_STATUS ») modifie 5 fichiers de documentation. **Il documente la validation isolée d'une restauration PostgreSQL et ne prouve PAS que l'application complète peut être restaurée de bout en bout** (voir `docs/RAPPORT-RESTAURATION-BACKUP-20261024.md` §0 : niveaux 3 et 4 NON TESTÉS).
 
 ---
 

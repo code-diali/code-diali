@@ -3346,3 +3346,38 @@ export const listPaymentWebhookEvents = (t: string) =>
   apiJson('/api/store/admin/payments/webhook-events', t) as Promise<
     ApiResult<WebhookEventPage>
   >;
+
+// GO D5 — pilotage admin du port d'écoute INTERNE (mode autonome).
+// `mode` : 'standalone' (marqueur positif confirmé) ou 'managed' (défaut sûr).
+// `internalPort.status` décrit l'état RÉEL observé (PENDING/APPLIED/FAILED),
+// jamais une simple intention : l'API rapproche la base des conteneurs.
+export interface ProxyInternalPortState {
+  desired: number;
+  active: number | null;
+  applied: number | null;
+  status: 'PENDING' | 'APPLIED' | 'FAILED';
+  lastError: string | null;
+  requestedAt: string | null;
+  appliedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ProxyInternalPortView {
+  mode: 'standalone' | 'managed';
+  modeReason: string;
+  editable: boolean;
+  publicPort: number;
+  internalPort: ProxyInternalPortState;
+  chain: { internalReachable: boolean; edgeReachable: boolean };
+  message: string;
+}
+
+export const getProxyInternalPort = (t: string) =>
+  apiJson('/api/admin/proxy/internal-port', t) as Promise<ApiResult<ProxyInternalPortView>>;
+
+/** Demande de basculement du port interne (mode autonome uniquement). */
+export const updateProxyInternalPort = (t: string, port: number) =>
+  apiJson('/api/admin/proxy/internal-port', t, {
+    method: 'PATCH',
+    body: JSON.stringify({ port }),
+  }) as Promise<ApiResult<ProxyInternalPortView>>;

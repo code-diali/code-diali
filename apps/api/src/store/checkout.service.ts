@@ -32,6 +32,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
 import { CloudflareService } from '../cloudflare/cloudflare.service';
 import { isPaymentSimulatorEnabled } from '../config/payment-simulator';
+import { validateRepoUrl } from '../config/product-module-params';
 import { assertNoBlockingCardPayment } from '../payments/blocking-payment.guard';
 import { regexFromRejectPattern } from './subdomain.util';
 import { PaymentSettingsService } from './payment-settings.service';
@@ -68,7 +69,17 @@ export class CheckoutReplaySignal extends Error {
   }
 }
 
-/** Catalogue C3 du produit (lecture dédiée sous ON — PublicProduct ne l'expose pas). */
+/**
+ * Catalogue du produit (lecture dédiée) : pack, méthode de provisioning et
+ * params d'environnement. `PublicProduct` ne les expose pas tous
+ * (packId/provisionModuleId/moduleParams), d'où cette requête ciblée.
+ *
+ * A4 — la lecture est faite dans les DEUX modes (C3 ON **et** OFF) : le garde
+ * de provisionnabilité doit s'appliquer à TOUS les produits, y compris ceux
+ * qui n'ont pas de pack. La chaîne `pack → deploymentModule → server` est donc
+ * lue ici (le jeton n'est lu que comme PRÉSENCE : il ne quitte jamais le
+ * serveur, il n'est ni journalisé ni renvoyé au client).
+ */
 type C3CatalogProduct = {
   packId: string | null;
   provisionModuleId: string | null;
@@ -83,6 +94,15 @@ type C3CatalogProduct = {
     maxApps: number | null;
     status: string;
     deploymentModuleId: string | null;
+    deploymentModule: {
+      id: string;
+      server: {
+        id: string;
+        panelProvider: string;
+        apiBaseUrl: string | null;
+        apiTokenEnc: string | null;
+      } | null;
+    } | null;
   } | null;
 };
 
@@ -541,16 +561,27 @@ export class CheckoutService {
     //
     // ── 17B.4F-C3 (garde ON) — capability LIVE + fast-fails AVANT toute écriture.
     // Placé APRÈS le rejeu pré-tx (point 6) : un double-clic identique renvoie sa
-    // commande existante AVANT tout refus (« rejeu avant refus »). OFF : ce bloc
-    // n'exécute AUCUN appel (zéro différence de comportement legacy).
+    // commande existante AVANT tout refus (« rejeu avant refus »).
+    //
+    // PHASE D + A4 — contrat de provisionnabilité : le catalogue du produit est
+    // chargé UNE seule fois, dans les DEUX modes (C3 ON comme C3 OFF), et sert
+    // aux DEUX gardes ci-dessous. La lecture ne dépend PLUS de `packId` : un
+    // produit sans pack (cas C3 OFF) doit être contrôlé comme les autres.
+    const c3Enabled = isHostingC3Enabled();
+    // 17B.4F-C3 — capability LIVE : fail-closed AVANT toute lecture métier et
+    // avant toute écriture (503, aucun demi-parcours).
+    if (c3Enabled && !(await this.c3.operational())) {
+      throw new ServiceUnavailableException(
+        'Provisioning C3 activé mais schéma indisponible (migration C1/C3 requise).',
+      );
+    }
+    // PHASE D + A4 — contrat de provisionnabilité : le catalogue du produit est
+    // chargé UNE seule fois, dans les DEUX modes (C3 ON comme C3 OFF), et sert
+    // au garde de provisionnabilité. La lecture ne dépend PLUS de `packId` : un
+    // produit sans pack (cas C3 OFF) doit être contrôlé comme les autres.
+    const catalog = await this.loadC3Catalog(product.id);
     let c3On = false;
-    if (isHostingC3Enabled()) {
-      if (!(await this.c3.operational())) {
-        throw new ServiceUnavailableException(
-          'Provisioning C3 activé mais schéma indisponible (migration C1/C3 requise).',
-        );
-      }
-      const catalog = await this.loadC3Catalog(product.id);
+    if (c3Enabled) {
       const actions = (catalog?.provisionModule?.actions ?? []) as ProvisionAction[] | null;
       if (actions && actions.length > 0 && !actions.includes(ProvisionAction.CREATE_APP)) {
         throw new ConflictException(
@@ -577,6 +608,19 @@ export class CheckoutService {
       }
       c3On = true;
     }
+
+    // PHASE D + A4 — CONTRAT DE PROVISIONNABILITÉ (AVANT toute écriture) : un
+    // produit dont la méthode de provisioning crée une application (CREATE_APP)
+    // a besoin (a) d'une chaîne d'hébergement complète et (b) d'une URL de
+    // dépôt. Sans l'une des deux, la commande serait payée puis resterait
+    // PROVISIONING (aucune application, aucune preuve, aucun email « en
+    // ligne », aucun sous-domaine servi). On refuse donc la commande AVANT la
+    // transaction : aucune commande, aucun paiement, aucune réservation.
+    // Correction possible ensuite par l'exploitation (administration →
+    // « Application par défaut », câblage pack/module/serveur), puis NOUVELLE
+    // commande : les commandes refusées ne doivent pas être attendues (aucun
+    // état à reprendre).
+    this.assertProductProvisionable(catalog);
 
     const tempPassword = member ? null : randomBytes(12).toString('hex');
     const passwordHash = tempPassword ? await bcrypt.hash(tempPassword, 10) : null;
@@ -2279,6 +2323,21 @@ export class CheckoutService {
             maxApps: true,
             status: true,
             deploymentModuleId: true,
+            // A4 — chaîne d'hébergement lue pour le garde de provisionnabilité
+            // (le provisioning lit EXACTEMENT `product.pack.deploymentModule.server`).
+            deploymentModule: {
+              select: {
+                id: true,
+                server: {
+                  select: {
+                    id: true,
+                    panelProvider: true,
+                    apiBaseUrl: true,
+                    apiTokenEnc: true,
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -2286,9 +2345,87 @@ export class CheckoutService {
   }
 
   /**
+   * PHASE D + A4 — CONTRAT DE PROVISIONNABILITÉ : refuse une commande dont le
+   * produit ne peut PAS créer d'application.
+   *
+   * Deux conditions, vérifiées dans les DEUX modes (C3 ON **et** C3 OFF) :
+   *  ① la méthode de provisioning crée une application (CREATE_APP) ;
+   *  ② le produit dispose d'une chaîne d'hébergement complète
+   *     (pack → module de déploiement → serveur COOLIFY configuré) ET d'une
+   *     URL de dépôt exploitable.
+   *
+   * A4 — la vérification ne dépend PLUS de `product.packId` : un produit sans
+   * pack (C3 OFF) était jusqu'ici accepté, puis paid sans jamais pouvoir créer
+   * d'application. Ici, il est refusé AVANT toute écriture.
+   *
+   * Placement : cette garde est appelée AVANT la transaction du checkout —
+   * aucune commande, aucun paiement, aucune réservation n'est écrite. Le
+   * message est client-compréhensible et ne divulgue aucun secret ; la
+   * correction se fait côté exploitation (administration → « Application par
+   * défaut », ou câblage pack/module/serveur du produit), puis une NOUVELLE
+   * commande est possible.
+   */
+  private assertProductProvisionable(catalog: C3CatalogProduct | null): void {
+    const actions = (catalog?.provisionModule?.actions ?? []) as ProvisionAction[] | null;
+    if (!actions || !actions.includes(ProvisionAction.CREATE_APP)) return;
+
+    // ① Chaîne d'hébergement : sans pack (ou sans module / serveur COOLIFY
+    //    configuré), l'application ne pourra JAMAIS être créée.
+    const pack = catalog?.pack ?? null;
+    if (!pack) {
+      throw new ConflictException(
+        'Ce produit n’est pas encore provisionnable : aucun pack d’hébergement n’est rattaché à ce produit. ' +
+          'L’exploitation doit câble le produit (pack → module de déploiement → serveur) avant toute commande. ' +
+          'Aucune commande n’a été créée et aucun paiement n’a été enregistré.',
+      );
+    }
+    const server = pack.deploymentModule?.server ?? null;
+    if (!server || server.panelProvider !== 'COOLIFY' || !server.apiBaseUrl || !server.apiTokenEnc) {
+      throw new ConflictException(
+        'Ce produit n’est pas encore provisionnable : la chaîne d’hébergement du produit est incomplète ' +
+          '(module de déploiement ou serveur non configuré). ' +
+          'Aucune commande n’a été créée et aucun paiement n’a été enregistré.',
+      );
+    }
+
+    // ② Dépôt : sans URL EXPLOITABLE, l'application ne peut pas être construite.
+    // Même validateur que l'administration (`validateRepoUrl` : http(s) + hôte) :
+    // une URL non vide mais inexploitable (protocole non http(s), hôte absent,
+    // espace) est refusée ICI aussi — sinon le diagnostic catalogue la classerait
+    // `broken` alors que le checkout accepterait la commande (puis payée).
+    const params = (catalog?.moduleParams ?? {}) as Record<string, unknown>;
+    const repoUrl = typeof params.repoUrl === 'string' ? params.repoUrl.trim() : '';
+    if (!repoUrl) {
+      throw new ConflictException(
+        'Ce produit n’est pas encore provisionnable : aucun dépôt de départ n’est configuré pour cet hébergement. ' +
+          'L’exploitation doit renseigner l’URL du dépôt du produit (administration → « Application par défaut »). ' +
+          'Aucune commande n’a été créée et aucun paiement n’a été enregistré.',
+      );
+    }
+    const repoCheck = validateRepoUrl(repoUrl);
+    if (!repoCheck.ok) {
+      throw new ConflictException(
+        'Ce produit n’est pas encore provisionnable : l’URL de dépôt configurée n’est pas exploitable ' +
+          '(une URL http(s) complète est requise). ' +
+          'L’exploitation doit corriger l’URL dans l’administration → « Application par défaut ». ' +
+          'Aucune commande n’a été créée et aucun paiement n’a été enregistré.',
+      );
+    }
+  }
+
+  /**
    * 17B.4F-C3 — intention de provisioning FIGÉE au checkout (fige le contrat
    * d'achat + l'environnement demandé, valeurs primitives uniquement : le
    * `claimToken`/lease sont ajoutés au runtime, jamais figés ici).
+   *
+   * A11 — SOURCE DE VÉRITÉ : l'`environment` figé est l'EMPREINTE du contrat
+   * d'achat au moment de la commande (la réservation C3 doit reproduire
+   * exactement ce qui a été acheté). Ce n'est PAS une deuxième source de
+   * vérité : la configuration PRODUIT Courante reste la référence du
+   * déploiement (c'est elle que relit le provisioning à l'exécution et à la
+   * reprise). Les valeurs figées ne servent qu'à garantir qu'une commande ne
+   * change pas de contenu entre le checkout et l'exécution, et qu'une reprise
+   * n'invoque jamais un environnement différent de celui acheté.
    */
   private buildC3Intent(
     product: Pick<PublicProduct, 'id' | 'packId' | 'billingCycle'>,

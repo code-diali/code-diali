@@ -194,7 +194,7 @@ describe('ProvisioningService — actionCreateApp (choix du projet A/B voie stor
         // V1 (M7) — la garde « produit désactivé » lit ce statut : les
         // fixtures représentent l'entité réelle (produit actif au passage).
         status: 'ACTIVE',
-        moduleParams: { repoUrl: 'https://github.com/merrabii/Code-Diali-Guide-de-Demarrage.git', buildPack: 'nixpacks', publishDirectory: '/dist', isStatic: true },
+        moduleParams: { repoUrl: 'https://github.com/example-org/example-guide.git', buildPack: 'nixpacks', publishDirectory: '/dist', isStatic: true },
         pack: {
           deploymentModule:
             moduleKind === null
@@ -397,6 +397,43 @@ describe('ProvisioningService — actionCreateApp (choix du projet A/B voie stor
         details: expect.objectContaining({ from: 'PAID', to: 'PROVISIONING', via: 'provision_legacy' }),
       }),
     );
+  });
+
+  // PHASE D — contrat de dépôt : sans URL de dépôt, l'application n'est PAS
+  // créée et l'Order ne peut JAMAIS devenir ACTIVE (garde « app réellement
+  // créée » + proof-gate) : la commande reste PROVISIONING, avec un message
+  // d'administration explicite, et reste REPRENABLE après correction.
+  it('produit SANS URL de dépôt ⇒ aucune application, Order PROVISIONING (jamais ACTIVE), raison explicite', async () => {
+    const base = orderFor('PER_CLIENT_PROJECT');
+    const sansRepo = {
+      ...base,
+      product: { ...base.product, moduleParams: { buildPack: 'nixpacks' } },
+    };
+    prisma.order.findUnique.mockResolvedValue(sansRepo);
+
+    const out = await service.provisionOrder('ord1');
+
+    expect(transport.createGitApp).not.toHaveBeenCalled();
+    expect(out.status).toBe('PROVISIONING');
+    const notCreated = audit.record.mock.calls
+      .map((call) => call[0])
+      .find((trace) => trace.action === 'provision.app_not_created');
+    expect(notCreated).toBeDefined();
+    expect(notCreated.details.reason).toMatch(/URL de dépôt/i);
+  });
+
+  it('après correction de la configuration ⇒ la reprise crée l’application avec le dépôt configuré', async () => {
+    prisma.order.findUnique.mockResolvedValue(orderFor('PER_CLIENT_PROJECT'));
+    deployments.getOrCreateClientProject.mockResolvedValue({ id: 'cp1', projectUuid: 'proj-dedie-client' });
+
+    const out = await service.provisionOrder('ord1', { force: true });
+
+    expect(transport.createGitApp).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ repoUrl: 'https://github.com/example-org/example-guide.git' }),
+    );
+    // App créée mais SANS preuve de mise en ligne ⇒ PROVISIONING (jamais de faux ACTIVE).
+    expect(out.status).toBe('PROVISIONING');
   });
 
   it('GO B2 — le parcours legacy reste SANS acteur : les transitions conservent actorId/actorEmail à null', async () => {
@@ -1068,7 +1105,7 @@ describe('ProvisioningService — actionConfigureDns (Phase 4, gel racine)', () 
 
   const root = {
     id: 'pf1',
-    name: 'codediali.com',
+    name: 'example.test',
     zoneId: 'z1',
     cnameTarget: null,
     status: 'ACTIVE' as const,
@@ -1131,7 +1168,7 @@ describe('ProvisioningService — actionConfigureDns (Phase 4, gel racine)', () 
     prisma.clientSubdomain.findFirst.mockResolvedValue(null);
     prisma.clientSubdomain.updateMany.mockResolvedValue({ count: 0 });
     prisma.clientSubdomain.update.mockResolvedValue({});
-    cloudflare.allocateClientSubdomain.mockResolvedValue({ subdomain: 'monapp', fqdn: 'monapp.codediali.com' });
+    cloudflare.allocateClientSubdomain.mockResolvedValue({ subdomain: 'monapp', fqdn: 'monapp.example.test' });
     cloudflare.resolveEffectiveRoot.mockResolvedValue({ root, source: 'default' });
   });
 
@@ -1169,26 +1206,26 @@ describe('ProvisioningService — actionConfigureDns (Phase 4, gel racine)', () 
     expect(cloudflare.allocateClientSubdomain).toHaveBeenCalledWith(
       expect.objectContaining({ root: expect.objectContaining({ id: 'pf1' }) }),
     );
-    expect(out.fqdn).toBe('monapp.codediali.com');
+    expect(out.fqdn).toBe('monapp.example.test');
   });
 
   it('fenêtre de panne (crash DNS→persist) → allocation partielle RÉUTILISÉE sous la même racine, jamais de 2ᵉ record', async () => {
     // Au retry, la racine est figée (pf1) et l'enregistrement DNS existe déjà pour
     // le sous-domaine demandé (le crash a laissé le record sans persistence Order).
     prisma.order.findUnique.mockResolvedValue(orderFor({ effectiveDomainId: 'pf1' }));
-    prisma.clientSubdomain.findFirst.mockResolvedValue({ id: 'cs1', subdomain: 'monapp', fqdn: 'monapp.codediali.com' });
+    prisma.clientSubdomain.findFirst.mockResolvedValue({ id: 'cs1', subdomain: 'monapp', fqdn: 'monapp.example.test' });
 
     await service.provisionOrder('ord1');
 
     // Re-cherche du fqdn DÉJÀ alloué sous la racine figée…
-    expect(prisma.clientSubdomain.findFirst).toHaveBeenCalledWith({ where: { fqdn: 'monapp.codediali.com' } });
+    expect(prisma.clientSubdomain.findFirst).toHaveBeenCalledWith({ where: { fqdn: 'monapp.example.test' } });
     // …réutilisé → AUCUNE nouvelle allocation, même racine (#16).
     expect(cloudflare.allocateClientSubdomain).not.toHaveBeenCalled();
     // La commande est finalisée avec le fqdn récupéré.
     expect(prisma.order.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'ord1' },
-        data: expect.objectContaining({ domainValue: 'monapp.codediali.com' }),
+        data: expect.objectContaining({ domainValue: 'monapp.example.test' }),
       }),
     );
   });
@@ -1196,7 +1233,7 @@ describe('ProvisioningService — actionConfigureDns (Phase 4, gel racine)', () 
   it('allocation NEUVE sur domain DISABLED → rejet explicite, jamais de re-pick (#13)', async () => {
     // Échec du résolveur = step FAILED ⇒ jamais ACTIVE sans fqdn (branche 3).
     cloudflare.resolveEffectiveRoot.mockRejectedValue(
-      new Error('Le domaine « codediali.com » de cette commande est désactivé : aucune nouvelle allocation n’est possible.'),
+      new Error('Le domaine « example.test » de cette commande est désactivé : aucune nouvelle allocation n’est possible.'),
     );
     prisma.order.findUnique.mockResolvedValue(orderFor({ effectiveDomainId: 'pf1' }));
     // Le step configure_dns est FAILED dans les logs → la branche 3 reste PROVISIONING.
@@ -1225,13 +1262,13 @@ describe('ProvisioningService — actionConfigureDns (Phase 4, gel racine)', () 
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({
         id: 'cs-u23',
-        fqdn: 'monapp.codediali.com',
+        fqdn: 'monapp.example.test',
         domainId: 'pf1',
         deploymentId: null,
       });
     prisma.clientSubdomain.findUnique.mockResolvedValue({
       id: 'cs-u23',
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
       domainId: 'pf1',
       deploymentId: null,
     });
@@ -1256,19 +1293,19 @@ describe('ProvisioningService — actionConfigureDns (Phase 4, gel racine)', () 
     prisma.clientSubdomain.findFirst
       .mockResolvedValueOnce({
         id: 'cs-vol',
-        fqdn: 'monapp.codediali.com',
+        fqdn: 'monapp.example.test',
         domainId: 'dom-AUTRE',
         deploymentId: null,
       })
       .mockResolvedValueOnce({
         id: 'cs-vol',
-        fqdn: 'monapp.codediali.com',
+        fqdn: 'monapp.example.test',
         domainId: 'dom-AUTRE',
         deploymentId: null,
       });
     prisma.clientSubdomain.findUnique.mockResolvedValue({
       id: 'cs-vol',
-      fqdn: 'monapp.codediali.com',
+      fqdn: 'monapp.example.test',
       domainId: 'dom-AUTRE',
       deploymentId: null,
     });

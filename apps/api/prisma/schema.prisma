@@ -113,6 +113,34 @@ model ReconcileSetting {
   updatedAt             DateTime @updatedAt
 }
 
+// GO D5 — port d'écoute INTERNE du mode autonome (chaîne edge :443 → internal → web:3000).
+// Singleton DÉTERMINISTE par id fixe (convention « id: 'internal-port' ») : une seule
+// ligne active, jamais plusieurs. `port` = port d'écoute interne DEMANDÉ par l'admin
+// (bornes 1024..65535). `status` = état réel d'application du basculement.
+// `requestId` = corrélation avec le protocole de fichiers (request/active/applied/error)
+// sur le volume dédié du mode autonome. Aucune valeur secrète ici.
+model InternalPortSetting {
+  id          String             @id // singleton : id fixe 'internal-port'
+  port        Int
+  status      InternalPortStatus @default(PENDING)
+  requestId   String?
+  lastError   String?
+  requestedAt DateTime?
+  appliedAt   DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+}
+
+// États du basculement du port interne (mode autonome).
+// PENDING = demande écrite, basculement non confirmé par la chaîne edge/internal.
+// APPLIED = port interne confirmé en écoute ET routé par l'edge public.
+// FAILED  = basculement impossible (port occupé, listener inaccessible, ...).
+enum InternalPortStatus {
+  PENDING
+  APPLIED
+  FAILED
+}
+
 // Phase 10 (ADR-027): client-generated 6-digit support access code. The raw
 // code is shown ONCE and never stored: only HMAC-SHA256(pepper, code) is kept
 // (`codeHash`). One active code per client (generation revokes the previous in

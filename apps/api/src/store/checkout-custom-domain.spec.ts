@@ -13,6 +13,10 @@ function makeService(customDomains?: Record<string, jest.Mock>) {
     paymentMethod: { findFirst: jest.fn() },
     user: { findUnique: jest.fn() },
     customer: { findUnique: jest.fn() },
+    // A4 — lecture du catalogue produit (garde de provisionnabilité) : le mock
+    // doit exposer une chaîne d'hébergement complète pour que la commande
+    // soit acceptée (produit sans pack ⇒ 409 avant toute transaction).
+    product: { findUnique: jest.fn() },
     $transaction: jest.fn(),
   };
   const cloudflare = {
@@ -51,9 +55,44 @@ const PRODUCT = {
   name: 'Trend',
   slug: 'trend',
   status: 'ACTIVE',
-  packId: null,
+  packId: 'pack1',
   freeSubdomainRule: { allowedDomainIds: ['dom-a'] },
   moduleParams: {},
+};
+
+/**
+ * Catalogue produit PROVISIONNABLE (A4) : la chaîne
+ * pack → module de déploiement → serveur COOLIFY doit être complète, sinon le
+ * checkout refuse la commande en 409 (avant toute transaction).
+ */
+const CATALOG = {
+  packId: 'pack1',
+  provisionModuleId: 'pm1',
+  moduleParams: {
+    repoUrl: 'https://github.com/acme/trend.git',
+    branch: 'main',
+    buildPack: 'static',
+  },
+  provisionModule: { actions: ['CREATE_APP'] },
+  pack: {
+    id: 'pack1',
+    name: 'Starter',
+    ramMb: 1024,
+    cpuCores: 1,
+    storageLimit: null,
+    maxApps: 3,
+    status: 'ACTIVE',
+    deploymentModuleId: 'mod1',
+    deploymentModule: {
+      id: 'mod1',
+      server: {
+        id: 'srv1',
+        panelProvider: 'COOLIFY',
+        apiBaseUrl: 'https://coolify.exemple/api/v1',
+        apiTokenEnc: 'enc:jeton-de-test',
+      },
+    },
+  },
 };
 
 const resolveCustomDomain = (service: CheckoutService, product: unknown, dto: unknown) =>
@@ -99,12 +138,12 @@ describe('CheckoutService — resolveCustomDomain (choix EXCLUSIF du client)', (
     const { service, custom } = makeService({
       checkAvailability: jest.fn().mockResolvedValue({
         available: false,
-        fqdn: 'mon.codediali.com',
+        fqdn: 'mon.example.test',
         reason: 'platform_owned',
       }),
     });
     await expect(
-      resolveCustomDomain(service, PRODUCT, { customDomain: 'mon.codediali.com' }),
+      resolveCustomDomain(service, PRODUCT, { customDomain: 'mon.example.test' }),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(custom.messageFor).toHaveBeenCalledWith('platform_owned');
   });
@@ -242,6 +281,7 @@ describe('CheckoutService — checkoutGuest avec domaine personnalisé (persista
       feeFixedCents: null,
       config: null,
     });
+    prisma.product.findUnique.mockResolvedValue(CATALOG);
     prisma.user.findUnique.mockResolvedValue(null);
 
     const tx = {

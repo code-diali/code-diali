@@ -51,8 +51,8 @@ Exécutés **dans le conteneur API réel** (CryptoService + PanelTransportFactor
 | # | Appel (méthode du connecteur) | Endpoint Coolify | Résultat réel |
 |---|---|---|---|
 | 1 | `verify(target)` | `GET {base}/version` | **PASS** — `{"ok":true,"detail":"Coolify API : joignable + authentifié (version 4.7.3) (147 ms)","version":"4.7.3"}` |
-| 2 | `listServers(target)` | `GET {base}/servers` | **PASS** — 1 serveur : uuid `b7fcoctf9gsceavqhtkuyalz`, name `localhost`, ip `host.docker.internal` |
-| 3 | `listProjects(target)` | `GET {base}/projects` | **PASS** — 1 projet : uuid `maohetbxjjlqwqoormsgeh8v`, name `My first project` |
+| 2 | `listServers(target)` | `GET {base}/servers` | **PASS** — 1 serveur : uuid `plchsrv01000000000000000`, name `localhost`, ip `host.docker.internal` |
+| 3 | `listProjects(target)` | `GET {base}/projects` | **PASS** — 1 projet : uuid `plchprj01000000000000000`, name `My first project` |
 
 ## 5. Phases C/D/E/F — NON RÉALISÉES : blocages de configuration (arrêt conforme au GO)
 

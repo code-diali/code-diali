@@ -23,7 +23,7 @@ volumes fichiers (vides) non exercés ; restauration **jamais** exécutée sur u
 - Commit de référence : `064a9a1af1b8f1f838ab5ff30ed04b4ce8191148` (tag `reference-064a9a1-20261023`).
 - Dump : `vm/db/db-20261023T011224Z-1.dump` (179 744 o), **SHA-256 `a603a45f08753baf2702f70bbd26bcfba3d872d19be7826fd26c23b5bf654770`**
   vérifié côté PC (23/10) **et** côté VM après transfert `scp` (24/10).
-- Source d'origine : conteneur `db-6qnkc7…20261022T223500`, volume `6qnkc7gldvm06jn8ct5zdmyx_cdiali-pg`, base `code_diali`, PostgreSQL **16.15** (Debian pgdg12).
+- Source d'origine : conteneur `db-plchapp08…20261022T223500`, volume `plchapp08000000000000000_cdiali-pg`, base `code_diali`, PostgreSQL **16.15** (Debian pgdg12).
 - Le rattachement du dump au volume source repose sur les **métadonnées du backup** et les noms de conteneurs observés ; **aucune comparaison donnée-à-donnée** avec la base de préproduction vivante n'a été effectuée (hors périmètre). L'identité du contenu n'est donc pas démontrée par confrontation directe des deux bases.
 
 ## 2. Méthode (isolation stricte)

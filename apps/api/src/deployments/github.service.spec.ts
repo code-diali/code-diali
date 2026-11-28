@@ -279,7 +279,7 @@ describe('GithubService', () => {
     });
 
     it('express résiduel en deps (ancien server.js supprimé, build vite, AUCUN start) ⇒ SPA statique', async () => {
-      // Ex. repo « Code-Diali-Guide-de-Demarrage » : dépendance express vestigiale
+      // Ex. SPA Vite/React : dépendance express vestigiale
       // mais build = `vite build` (dist statique) et aucun serveur réel.
       setFiles({
         'vite.config.ts': 'export default {}',

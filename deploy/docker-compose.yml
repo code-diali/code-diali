@@ -47,6 +47,12 @@ x-api-env: &api-env
   # Derrière un reverse proxy local (Coolify/docker network) : uniquelocal =
   # RFC1918 (réseaux docker) ; "true" est REFUSÉ par le code (forgeable).
   TRUST_PROXY: ${TRUST_PROXY:-uniquelocal}
+  # Dépôt de démarrage (guide) — OPTIONNEL au niveau plateforme : aucune valeur
+  # par défaut (aucun dépôt imposé). Absent/vide = aucun dépôt pré-rempli
+  # (l'admin le renseigne). Périmètre : SPA buildable (vite/next → dist) pour
+  # les produits sans dépôt propre ; un produit qui crée une application sans
+  # dépôt est refusé au checkout (cf. deploy/README.md).
+  DEFAULT_REPO_URL: ${DEFAULT_REPO_URL:-}
   # Premiers démarrages — gates OFF explicites (GO §5). L'activation se fait
   # ensuite par l'admin (base) ou par décision documentée (env).
   PAYMENT_SIMULATOR_ENABLED: "false"
