@@ -29,6 +29,36 @@ Mêmes images, mêmes scripts et mêmes règles de configuration dans les **deux
 parcours — seul l'**orchestrateur de démarrage** diffère (compose direct ou
 Coolify). Aucun installateur web n'est requis (feature future, CLAUDE.md §5).
 
+### Installation automatique en une commande (VPS vierge — parcours autonome)
+
+`install.sh` (à la racine du dépôt) automatise **tout** le parcours sur un VPS
+**Ubuntu 20.04+ / Debian 11+** vierge, connecté en root :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/v5/install.sh | bash
+```
+
+Il enchaîne : détection système + contrôles matériel/réseau → installation de
+**Git, Docker Engine et Docker Compose** (si absents) → résolution du tag Git
+`v5` en **SHA de commit** puis téléchargement du code à ce SHA (dépôt public,
+**aucun token**) → génération locale des secrets → saisie masquée de
+l'administrateur → base PostgreSQL + migrations + seed administrateur →
+`deploy/scripts/install-standalone.sh` (couche autonome : `:443` public,
+écoute interne `3443` non publiée) → contrôles de santé → rapport final
+(site, connexion, Manager, états HTTPS / Docker / base / API / Web).
+
+Points de contrat :
+
+- **Reprise sûre** : une seconde exécution réutilise `deploy/.env`, la base et
+  les volumes ; les secrets ne sont jamais régénérés et le seed administrateur
+  devient idempotent (un compte existant n'est jamais écrasé). Aucune commande
+  de suppression de volume ou de donnée n'est émise.
+- **Saisie** : sous `curl | bash`, stdin contient le script ; l'installateur
+  lit donc **exclusivement** `/dev/tty` et n'affiche jamais le mot de passe.
+- **Coolify** : ce parcours est autonome et ne modifie **jamais** Coolify.
+- `deploy/install.sh` reste le chemin **interactif** de développement ; il a
+  reçu les mêmes correctifs (`-T` sur `docker compose run`, mode `--resume`).
+
 ### Installation neuve assistée (génération locale des secrets)
 
 `deploy/install.sh` prépare une instance isolée : il génère les secrets PostgreSQL,

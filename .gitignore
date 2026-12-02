@@ -42,8 +42,9 @@ Thumbs.db
 *.sqlite
 *.sqlite-journal
 
-# --- artefacts locaux de debug (ne pas versionner) ---
+# --- artefacts locaux de debug/build (ne pas versionner) ---
 .tools/
+.code-diali-artifact/
 
 # --- stockage privé GO Q8 : justificatifs & factures JAMAIS versionnés, ---
 # --- JAMAIS dans un répertoire public (les anciens emplacements restent     ---

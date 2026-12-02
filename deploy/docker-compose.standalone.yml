@@ -104,6 +104,9 @@ services:
     profiles: ["standalone"]
     image: caddy:2-alpine
     restart: unless-stopped
+    # L'image Caddy ne lance que son CMD par défaut : sans cette surcharge,
+    # les scripts de basculement et le Caddyfile interne ne sont jamais exécutés.
+    entrypoint: ["/bin/sh", "/opt/code-diali/internal-entrypoint.sh"]
     depends_on:
       web:
         condition: service_started
@@ -131,6 +134,10 @@ services:
     profiles: ["standalone"]
     image: caddy:2-alpine
     restart: unless-stopped
+    # Point d'entrée réel du proxy public : génération du Caddyfile, ACME et
+    # pilotage de l'upstream interne. /bin/sh évite de dépendre du bit +x
+    # du fichier monté en lecture seule.
+    entrypoint: ["/bin/sh", "/opt/code-diali/edge-entrypoint.sh"]
     depends_on:
       web:
         condition: service_started

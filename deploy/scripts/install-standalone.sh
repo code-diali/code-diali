@@ -183,8 +183,38 @@ edge_running="$("${COMPOSE[@]}" ps --status running --services 2>/dev/null | gre
 log "edge public démarré (HTTPS sur 443)."
 
 if command -v curl >/dev/null 2>&1; then
-  code="$(curl -k -s -o /dev/null -w '%{http_code}' --max-time 10 https://127.0.0.1:443/ || true)"
-  log "probe HTTPS local sur 443 : HTTP $code (un certificat auto-signé est attendu en mode « internal »)"
+  # Sonde obligatoire avec le nom public + SNI. En ACME, -k est interdit :
+  # le certificat doit être valide pour test.codediali.com, pas seulement
+  # joignable. Une réponse 000/5xx arrête donc l'installation.
+  probe_host="${EDGE_HOST_ARG:-127.0.0.1}"
+  if [ "$probe_host" = "127.0.0.1" ]; then
+    probe_url="https://127.0.0.1/"
+  else
+    probe_url="https://${probe_host}/"
+  fi
+  curl_args=(-s -o /dev/null -w '%{http_code}' --max-time 15)
+  case "$TLS_MODE" in
+    acme) : ;;
+    *) curl_args+=(-k) ;;
+  esac
+  if [ "$probe_host" != "127.0.0.1" ]; then
+    curl_args+=(--resolve "${probe_host}:443:127.0.0.1")
+  fi
+  code="000"
+  attempt=0
+  while [ "$attempt" -lt 24 ]; do
+    code="$(curl "${curl_args[@]}" "$probe_url" || true)"
+    [ -n "$code" ] || code="000"
+    case "$code" in
+      2??|3??) break ;;
+    esac
+    attempt=$((attempt + 1))
+    sleep 5
+  done
+  case "$code" in
+    2??|3??) log "probe HTTPS local sur 443 : HTTP $code" ;;
+    *) die "probe HTTPS local sur 443 : HTTP $code — le proxy public n'est pas opérationnel" ;;
+  esac
 fi
 
 cat <<EOF

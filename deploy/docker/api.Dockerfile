@@ -49,6 +49,13 @@ COPY --from=build /repo/node_modules /repo/node_modules
 COPY --from=build /repo/apps/api/node_modules /repo/apps/api/node_modules
 COPY --from=build /repo/apps/api/dist /repo/apps/api/dist
 COPY --from=build /repo/apps/api/prisma /repo/apps/api/prisma
+# L'archive de release peut être extraite avec umask 077 : les répertoires de
+# migrations arrivent alors en 0700 root:root. L'API et les jobs Prisma
+# s'exécutent sous uid/gid 1000:1000 ; sans cette étape, Prisma ne voit aucune
+# migration, affiche à tort « No pending migrations » et l'API échoue ensuite
+# sur la première table absente (P2021). `a+rX` rend les fichiers lisibles et
+# les répertoires traversables, sans rendre exécutables les fichiers ordinaires.
+RUN chmod -R a+rX /repo/apps/api/prisma
 # package.json requis au runtime : Prisma y lit le script "prisma.seed"
 # (npx prisma db seed) — sans lui, le seed est un no-op silencieux.
 COPY --from=build /repo/apps/api/package.json /repo/apps/api/package.json
