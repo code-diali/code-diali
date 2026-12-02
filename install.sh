@@ -86,7 +86,14 @@ is_hostname() {
   printf '%s' "$1" | grep -Eq '^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$'
 }
 # Échappement JSON minimal (guillemets + antislash) pour le contrôle de connexion.
-json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+# Implémentation en builtins Bash uniquement : aucun processus externe ne reçoit
+# le mot de passe dans ses arguments (donc rien d'exposé via `ps`).
+json_escape() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '%s' "$value"
+}
 
 # --- Erreur : rapport lisible, JAMAIS de suppression --------------------------
 on_error() {
@@ -542,6 +549,103 @@ STATE_DB="inconnu"; STATE_API="inconnu"; STATE_WEB="inconnu"
 STATE_HTTPS="inconnu"; STATE_DOCKER="inconnu"; STATE_LOGIN="non testé"
 CHECK_FAILURES=0
 
+# Les fichiers de ce contrôle peuvent contenir un access token, un cookie de
+# session ou des données de profil. Ils sont donc privés et toujours supprimés,
+# y compris en cas d'erreur du script.
+CLEANUP_PATHS=()
+cleanup_paths() {
+  local cleanup_path
+  for cleanup_path in "${CLEANUP_PATHS[@]}"; do
+    [ -n "$cleanup_path" ] && rm -rf -- "$cleanup_path" || true
+  done
+}
+trap cleanup_paths EXIT
+
+# Options TLS communes aux contrôles HTTP. En ACME, -k est interdit : la
+# validation du nom public et de la chaîne de confiance fait partie du contrôle.
+TLS_CURL_ARGS=()
+init_tls_curl_args() {
+  TLS_CURL_ARGS=()
+  if [ "${CODE_DIALI_TLS_MODE:-}" != "acme" ]; then
+    TLS_CURL_ARGS=(-k)
+  fi
+}
+
+check_admin_login() {
+  local payload code access_token cookie_name cookie_pattern headers_lower profile_code
+  local login_tmp headers_file body_file profile_file auth_file
+
+  login_tmp="$(mktemp -d)"
+  CLEANUP_PATHS+=("$login_tmp")
+  headers_file="$login_tmp/headers"
+  body_file="$login_tmp/body"
+  profile_file="$login_tmp/profile"
+  auth_file="$login_tmp/authorization"
+  init_tls_curl_args
+
+  payload="$(printf '{"email":"%s","password":"%s"}' "$(json_escape "$ADMIN_EMAIL")" "$(json_escape "$ADMIN_PASSWORD")")"
+  code="$(printf '%s' "$payload" | curl "${TLS_CURL_ARGS[@]}" -sS -D "$headers_file" -o "$body_file" \
+    -w '%{http_code}' --max-time 25 --noproxy '*' \
+    --resolve "${PUBLIC_HOST}:443:127.0.0.1" -H 'Content-Type: application/json' \
+    --data-binary @- "https://${PUBLIC_HOST}/api/auth/login" 2>/dev/null || true)"
+  unset payload
+
+  # Le contrat réel du login est : JSON { accessToken } + cookie httpOnly de
+  # refresh dans Set-Cookie. Le token d'accès est ensuite porté par Bearer.
+  access_token="$(sed -n 's/.*"accessToken"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body_file" 2>/dev/null | head -n 1 || true)"
+  # Nom de cookie appliqué RÉELLEMENT par l'API : variable du conteneur d'abord
+  # (source de vérité), puis deploy/.env, puis le défaut applicatif.
+  cookie_name="$(compose exec -T api printenv COOKIE_NAME 2>/dev/null | tr -d '\r\n' || true)"
+  [ -n "$cookie_name" ] || cookie_name="$(env_get COOKIE_NAME)"
+  [ -n "$cookie_name" ] || cookie_name="ihp_refresh"
+  headers_lower="$(tr '[:upper:]' '[:lower:]' < "$headers_file" 2>/dev/null || true)"
+  if [[ "$cookie_name" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    cookie_pattern="set-cookie:[[:space:]]*${cookie_name,,}=[^;[:space:]]+"
+  else
+    cookie_pattern="set-cookie:[[:space:]]*ihp_refresh=[^;[:space:]]+"
+  fi
+
+  case "$code" in
+    200|201)
+      if [ -z "$access_token" ]; then
+        STATE_LOGIN="ÉCHEC (HTTP ${code}, jeton d'accès absent)"
+        CHECK_FAILURES=$((CHECK_FAILURES + 1))
+      elif ! [[ "$headers_lower" =~ $cookie_pattern ]]; then
+        STATE_LOGIN="ÉCHEC (HTTP ${code}, cookie refresh absent)"
+        CHECK_FAILURES=$((CHECK_FAILURES + 1))
+      else
+        # Le Bearer est placé dans un fichier 0600 : sa valeur ne figure ni dans
+        # les arguments de curl ni dans le trap ERR, qui peut journaliser une
+        # commande. Le fichier est supprimé à la fin de ce contrôle.
+        if ! printf 'Authorization: Bearer %s\n' "$access_token" >"$auth_file"; then
+          STATE_LOGIN="ÉCHEC (HTTP ${code}, préparation de l'authentification impossible)"
+          CHECK_FAILURES=$((CHECK_FAILURES + 1))
+        else
+          profile_code="$(curl "${TLS_CURL_ARGS[@]}" -sS -o "$profile_file" -w '%{http_code}' \
+            --max-time 25 --noproxy '*' --resolve "${PUBLIC_HOST}:443:127.0.0.1" \
+            -H "@$auth_file" "https://${PUBLIC_HOST}/api/users/me" 2>/dev/null || true)"
+          if [ "$profile_code" = "200" ] \
+             && grep -Eq '"role"[[:space:]]*:[[:space:]]*"ADMIN"' "$profile_file"; then
+            STATE_LOGIN="OK (HTTP ${code}, accessToken + cookie refresh, profil ADMIN HTTP 200)"
+          else
+            STATE_LOGIN="ÉCHEC (HTTP ${code}, profil ADMIN invalide — HTTP ${profile_code:-000})"
+            CHECK_FAILURES=$((CHECK_FAILURES + 1))
+          fi
+        fi
+      fi
+      unset access_token
+      ;;
+    *)
+      STATE_LOGIN="ÉCHEC (HTTP ${code:-000})"
+      CHECK_FAILURES=$((CHECK_FAILURES + 1))
+      ;;
+  esac
+
+  rm -f -- "$headers_file" "$body_file" "$profile_file" "$auth_file"
+  rmdir -- "$login_tmp" 2>/dev/null || true
+  ok "Connexion administrateur : ${STATE_LOGIN}"
+}
+
 run_checks() {
   step "Contrôles de santé"
   PG_USER="$(env_get PG_USER)"; PG_DB="$(env_get PG_DB)"
@@ -570,15 +674,15 @@ run_checks() {
     STATE_WEB="ÉCHEC (${web_out:-sans réponse})"; CHECK_FAILURES=$((CHECK_FAILURES + 1)); warn "Web : ${STATE_WEB}"
   fi
 
-  local https_code api_public tls_curl=()
+  local https_code api_public
   # En ACME, -k est interdit : la validation du nom public et de la chaîne de
   # confiance fait partie du contrôle. Les autres modes utilisent leur mode de
   # certificat explicitement choisi par l'opérateur.
-  if [ "$CODE_DIALI_TLS_MODE" != "acme" ]; then tls_curl=(-k); fi
-  https_code="$(curl "${tls_curl[@]}" -s -o /dev/null -w '%{http_code}' --max-time 20 \
+  init_tls_curl_args
+  https_code="$(curl "${TLS_CURL_ARGS[@]}" -s -o /dev/null -w '%{http_code}' --max-time 20 --noproxy '*' \
     --resolve "${PUBLIC_HOST}:443:127.0.0.1" "https://${PUBLIC_HOST}/" 2>/dev/null || true)"
   [ -n "$https_code" ] || https_code="000"
-  api_public="$(curl "${tls_curl[@]}" -s -o /dev/null -w '%{http_code}' --max-time 20 \
+  api_public="$(curl "${TLS_CURL_ARGS[@]}" -s -o /dev/null -w '%{http_code}' --max-time 20 --noproxy '*' \
     --resolve "${PUBLIC_HOST}:443:127.0.0.1" "https://${PUBLIC_HOST}/api/health" 2>/dev/null || true)"
   [ -n "$api_public" ] || api_public="000"
   local tls_line
@@ -623,29 +727,7 @@ run_checks() {
   fi
 
   # Connexion administrateur de bout en bout (le mot de passe ne quitte pas ce shell)
-  local payload resp code body
-  payload="$(printf '{"email":"%s","password":"%s"}' "$(json_escape "$ADMIN_EMAIL")" "$(json_escape "$ADMIN_PASSWORD")")"
-  resp="$(printf '%s' "$payload" | curl "${tls_curl[@]}" -s -w '\n%{http_code}' --max-time 25 \
-    --resolve "${PUBLIC_HOST}:443:127.0.0.1" -H 'Content-Type: application/json' \
-    --data-binary @- "https://${PUBLIC_HOST}/api/auth/login" 2>/dev/null || true)"
-  code="$(printf '%s' "$resp" | tail -n 1)"
-  body="$(printf '%s' "$resp" | sed '$d')"
-  unset payload resp body
-  case "$code" in
-    200|201)
-      if printf '%s' "$body" | grep -q 'accessToken'; then
-        STATE_LOGIN="OK (HTTP ${code}, jeton de session reçu)"
-      else
-        STATE_LOGIN="ÉCHEC (HTTP ${code}, jeton de session absent)"
-        CHECK_FAILURES=$((CHECK_FAILURES + 1))
-      fi
-      ok "Connexion administrateur : ${STATE_LOGIN}" ;;
-    *)
-      STATE_LOGIN="ÉCHEC (HTTP ${code:-000})"
-      CHECK_FAILURES=$((CHECK_FAILURES + 1))
-      warn "Connexion administrateur : ${STATE_LOGIN}"
-      ;;
-  esac
+  check_admin_login
 }
 
 print_report() {
