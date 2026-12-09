@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PacksService } from './packs.service';
 
 describe('PacksService', () => {
@@ -10,6 +10,10 @@ describe('PacksService', () => {
       findUnique: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
+    },
+    deploymentModule: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
     },
   };
   const mockAudit = { record: jest.fn() };
@@ -106,5 +110,150 @@ describe('PacksService', () => {
     expect(mockAudit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'pack.delete', actorId: 'admin', resourceId: 'p1' }),
     );
+  });
+
+  // ── Phase 13 — liaison pack ↔ module de déploiement ───────────────────────
+  // Non-régression : le formulaire d'administration n'envoyait JAMAIS
+  // `deploymentModuleId` (capacité API présente depuis `734d60d`) ⇒ un pack
+  // créé depuis le Manager restait sans module (chaîne PACK → MODULE → SERVEUR
+  // rompue, Roadmap en alerte réelle, provisioning refusé par la garde B0).
+  const OK_MODULE = {
+    id: 'mod-a',
+    name: 'Module A',
+    code: 'A',
+    isActive: true,
+    server: { id: 'srv-1', panelProvider: 'COOLIFY' },
+  };
+
+  it('crée un pack avec un module de déploiement valide (liaison persistée)', async () => {
+    mockPrisma.deploymentModule.findUnique.mockResolvedValue(OK_MODULE);
+    mockPrisma.hostingPack.create.mockResolvedValue({ id: 'p1' });
+    await service.create(
+      { name: 'Starter', ramMb: 1024, deploymentModuleId: 'mod-a' },
+      actor,
+    );
+    expect(mockPrisma.hostingPack.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ deploymentModuleId: 'mod-a' }) }),
+    );
+  });
+
+  it('refuse (400) un module de déploiement inexistant — pas d’erreur de clé étrangère', async () => {
+    mockPrisma.deploymentModule.findUnique.mockResolvedValue(null);
+    await expect(
+      service.create({ name: 'Starter', ramMb: 1024, deploymentModuleId: 'inconnu' }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(mockPrisma.hostingPack.create).not.toHaveBeenCalled();
+  });
+
+  it('refuse (400) un module désactivé', async () => {
+    mockPrisma.deploymentModule.findUnique.mockResolvedValue({ ...OK_MODULE, isActive: false });
+    await expect(
+      service.create({ name: 'Starter', ramMb: 1024, deploymentModuleId: 'mod-a' }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(mockPrisma.hostingPack.create).not.toHaveBeenCalled();
+  });
+
+  it('refuse (400) un module sans serveur Coolify', async () => {
+    mockPrisma.deploymentModule.findUnique.mockResolvedValue({ ...OK_MODULE, server: null });
+    await expect(
+      service.create({ name: 'Starter', ramMb: 1024, deploymentModuleId: 'mod-a' }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(mockPrisma.hostingPack.create).not.toHaveBeenCalled();
+  });
+
+  it('mise à jour sans le champ module ⇒ la liaison existante est CONSERVÉE', async () => {
+    mockPrisma.hostingPack.findUnique.mockResolvedValue({
+      id: 'p1',
+      name: 'Starter',
+      deploymentModuleId: 'mod-a',
+      _count: { products: 0, categories: 0 },
+    });
+    mockPrisma.hostingPack.update.mockResolvedValue({ id: 'p1', name: 'Starter' });
+    await service.update('p1', { ramMb: 2048 }, actor);
+    const data = mockPrisma.hostingPack.update.mock.calls[0][0].data;
+    expect(data.deploymentModuleId).toBeUndefined();
+    expect(mockPrisma.deploymentModule.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('mise à jour avec le MÊME module (devenu inactif) ⇒ relation conservée, sans validation', async () => {
+    mockPrisma.hostingPack.findUnique.mockResolvedValue({
+      id: 'p1',
+      name: 'Starter',
+      deploymentModuleId: 'mod-a',
+      _count: { products: 0, categories: 0 },
+    });
+    mockPrisma.hostingPack.update.mockResolvedValue({ id: 'p1', name: 'Starter' });
+    await service.update('p1', { ramMb: 2048, deploymentModuleId: 'mod-a' }, actor);
+    const data = mockPrisma.hostingPack.update.mock.calls[0][0].data;
+    expect(data.deploymentModuleId).toBe('mod-a');
+    expect(mockPrisma.deploymentModule.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('mise à jour : détachement explicite (null) ⇒ la liaison est retirée', async () => {
+    mockPrisma.hostingPack.findUnique.mockResolvedValue({
+      id: 'p1',
+      name: 'Starter',
+      deploymentModuleId: 'mod-a',
+      _count: { products: 0, categories: 0 },
+    });
+    mockPrisma.hostingPack.update.mockResolvedValue({ id: 'p1', name: 'Starter' });
+    await service.update('p1', { deploymentModuleId: null }, actor);
+    const data = mockPrisma.hostingPack.update.mock.calls[0][0].data;
+    expect(data.deploymentModuleId).toBeNull();
+  });
+
+  it('mise à jour vers un module inexistant ⇒ 400 et AUCUNE écriture', async () => {
+    mockPrisma.hostingPack.findUnique.mockResolvedValue({
+      id: 'p1',
+      name: 'Starter',
+      deploymentModuleId: null,
+      _count: { products: 0, categories: 0 },
+    });
+    mockPrisma.deploymentModule.findUnique.mockResolvedValue(null);
+    await expect(
+      service.update('p1', { deploymentModuleId: 'inconnu' }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(mockPrisma.hostingPack.update).not.toHaveBeenCalled();
+  });
+
+  it('getDeploymentModuleDefault : renvoie le module auto-sélectionné par la règle serveur', async () => {
+    mockPrisma.deploymentModule.findMany.mockResolvedValue([
+      {
+        id: 'mod-a',
+        name: 'Module A',
+        code: 'A',
+        kind: 'SHARED_PROJECT',
+        isActive: true,
+        server: {
+          id: 'srv-1',
+          panelProvider: 'COOLIFY',
+          apiBaseUrl: 'https://panel.example.test/api',
+          apiTokenEnc: 'enc:token',
+        },
+      },
+    ]);
+    const out = await service.getDeploymentModuleDefault();
+    expect(out.moduleId).toBe('mod-a');
+    expect(out.auto).toBe(true);
+  });
+
+  it('getDeploymentModuleDefault : ne JAMAIS exposer le jeton API du serveur', async () => {
+    mockPrisma.deploymentModule.findMany.mockResolvedValue([
+      {
+        id: 'mod-a',
+        name: 'Module A',
+        code: 'A',
+        kind: 'SHARED_PROJECT',
+        isActive: true,
+        server: {
+          id: 'srv-1',
+          panelProvider: 'COOLIFY',
+          apiBaseUrl: 'https://panel.example.test/api',
+          apiTokenEnc: 'SECRET-JETON',
+        },
+      },
+    ]);
+    const out = await service.getDeploymentModuleDefault();
+    expect(JSON.stringify(out)).not.toContain('SECRET-JETON');
   });
 });

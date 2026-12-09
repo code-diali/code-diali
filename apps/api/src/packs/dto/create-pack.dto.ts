@@ -60,10 +60,14 @@ export class CreatePackDto {
   freeSubdomainsIncluded?: number;
 
   // Phase 13 — module/méthode de déploiement lié à ce pack (A/B/C…).
+  // `null` = détachement explicite (mise à jour). Une valeur doit désigner un
+  // module EXISTANT, actif et rattaché à un serveur Coolify : c'est le service
+  // qui le contrôle (PacksService.assertDeploymentModule) et qui répond 400
+  // avec un message explicite au lieu d'une erreur de clé étrangère brute.
   @IsOptional()
   @IsString()
   @IsNotEmpty()
-  deploymentModuleId?: string;
+  deploymentModuleId?: string | null;
 
   @IsOptional()
   @IsEnum(PackStatus)

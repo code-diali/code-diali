@@ -1150,7 +1150,16 @@ export interface PackAdmin {
   bandwidth: string | null;
   status: string;
   maxApps?: number | null;
-  deploymentModule?: { id: string; code: string; name: string } | null;
+  /** Module de déploiement lié (Phase 13) — scalaire persisté en base. */
+  deploymentModuleId?: string | null;
+  /** Module de déploiement lié — relation + serveur (renvoyé par l'API). */
+  deploymentModule?: {
+    id: string;
+    code: string;
+    name: string;
+    kind?: string;
+    server?: { id: string; name: string; hostname: string | null } | null;
+  } | null;
   freeSubdomainsIncluded?: number | null;
   createdAt: string;
   updatedAt: string;
@@ -1479,6 +1488,36 @@ export const deleteCategory = (t: string, id: string) =>
   apiJson(`/api/categories/${id}`, t, { method: 'DELETE' });
 
 export const listPacks = (t: string) => apiJson('/api/packs', t);
+/** Module de déploiement et sa disponibilité (verdict de la règle serveur). */
+export interface DeploymentModuleOption {
+  id: string;
+  code: string;
+  name: string;
+  kind: string;
+  associable: boolean;
+  operational: boolean;
+  unavailableReason: string;
+}
+/** Verdict de la règle serveur d'auto-sélection du module d'un pack. */
+export interface PackModuleSelection {
+  moduleId: string | null;
+  auto: boolean;
+  modules: DeploymentModuleOption[];
+  associable: DeploymentModuleOption[];
+  operational: DeploymentModuleOption[];
+  associableCount: number;
+  operationalCount: number;
+  reason: string;
+}
+/**
+ * Module proposé par défaut pour un nouveau pack.
+ *
+ * La RÈGLE est calculée par l'API (`apps/api/src/packs/pack-module-selection.ts`,
+ * règle pure + tests) : l'interface ne fait que refléter ce verdict et
+ * permettre à l'admin de le corriger. ADMIN-only.
+ */
+export const listPackDeploymentModuleDefault = (t: string) =>
+  apiJson('/api/packs/deployment-module-default', t);
 export const createPack = (t: string, dto: PackInput) =>
   apiJson('/api/packs', t, { method: 'POST', body: JSON.stringify(dto) });
 export const updatePack = (t: string, id: string, dto: PackInput) =>

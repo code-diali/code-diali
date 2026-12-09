@@ -11,13 +11,20 @@ import {
   DeploymentModuleKind,
   listDeploymentModuleProjects,
   listDeploymentModules,
+  listPackDeploymentModuleDefault,
   listPacks,
   listServers,
   PackAdmin,
+  PackModuleSelection,
   ServerAdmin,
   updateDeploymentModule,
   updatePack,
 } from '@/lib/api';
+import {
+  buildPackModuleOptions,
+  describeModuleSelection,
+  resolveInitialModuleId,
+} from '@/components/admin/pack-form-state';
 import { useAdminSession } from '@/lib/session';
 import { useToast } from '@/components/toast';
 import { AppShell } from '@/components/app-shell';
@@ -51,7 +58,18 @@ const MAX_APPS_CHOICES: { label: string; value: string }[] = [
   { label: '10 apps', value: '10' },
   { label: 'Illimité', value: '' },
 ];
-const EMPTY = { name: '', description: '', ramMb: '', cpuCores: '1', storageLimit: '', bandwidth: '', maxApps: '' };
+const EMPTY = {
+  name: '',
+  description: '',
+  ramMb: '',
+  cpuCores: '1',
+  storageLimit: '',
+  bandwidth: '',
+  maxApps: '',
+  // Phase 13 — module de déploiement lié au pack (auto-sélection à la
+  // création, pré-remplissage exact en édition, détachement possible = ''.
+  deploymentModuleId: '',
+};
 const EMPTY_MODULE = {
   name: '',
   code: '',
@@ -77,6 +95,8 @@ export default function ManagerPacksPage() {
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [f, setF] = useState({ ...EMPTY });
+  // Verdict serveur de la règle d'auto-sélection du module de déploiement.
+  const [moduleSelection, setModuleSelection] = useState<PackModuleSelection | null>(null);
 
   // État du module (fonction `f` déjà prise → m pour module).
   const [showModuleForm, setShowModuleForm] = useState(false);
@@ -92,7 +112,18 @@ export default function ManagerPacksPage() {
   }, [phase, token]);
 
   async function loadAll(t: string) {
-    await Promise.all([loadPacks(t), loadModules(t), loadServers(t)]);
+    await Promise.all([loadPacks(t), loadModules(t), loadServers(t), loadModuleSelection(t)]);
+  }
+
+  /**
+   * Verdict de la règle serveur d'auto-sélection (source de vérité : l'API —
+   * `apps/api/src/packs/pack-module-selection.ts`). Un échec ici n'empêche PAS
+   * l'administration : le formulaire retombe alors sur les modules listés
+   * localement (la GARDE, elle, reste côté API à l'écriture).
+   */
+  async function loadModuleSelection(t: string) {
+    const r = await listPackDeploymentModuleDefault(t);
+    if (r.ok) setModuleSelection((r.data as PackModuleSelection) ?? null);
   }
 
   async function loadPacks(t: string) {
@@ -126,6 +157,9 @@ export default function ManagerPacksPage() {
       storageLimit: p.storageLimit != null ? String(p.storageLimit) : '',
       bandwidth: p.bandwidth ?? '',
       maxApps: p.maxApps != null ? String(p.maxApps) : '',
+      // Module lié : relu depuis la PERSISTANCE (scalaire) ou, à défaut, depuis
+      // la relation — l'édition ne doit jamais perdre l'association.
+      deploymentModuleId: p.deploymentModuleId ?? p.deploymentModule?.id ?? '',
     });
     setShowForm(true);
   }
@@ -156,6 +190,9 @@ export default function ManagerPacksPage() {
       storageLimit,
       bandwidth: f.bandwidth.trim() || undefined,
       maxApps,
+      // Phase 13 — module de déploiement lié au pack : '' = détachement
+      // explicite (null côté API). C'est ce champ qui manquait au formulaire.
+      deploymentModuleId: f.deploymentModuleId || null,
     };
     setBusy('save');
     const r = editId
@@ -280,6 +317,9 @@ export default function ManagerPacksPage() {
     toast.ok(editModuleId ? 'Module mis à jour.' : 'Module créé.');
     resetModuleForm();
     void loadModules(token);
+    // Le verdict d'auto-sélection dépend des modules : il est rechargé
+    // ensemble (sinon le formulaire proposerait un module devenu obsolète).
+    void loadModuleSelection(token);
   }
 
   async function toggleModuleActive(mod: DeploymentModule) {
@@ -289,6 +329,7 @@ export default function ManagerPacksPage() {
     if (!r.ok) return toast.error(apiError(r, 'Échec de la mise à jour.'));
     toast.ok(mod.isActive ? 'Module désactivé.' : 'Module activé.');
     void loadModules(token);
+    void loadModuleSelection(token);
   }
 
   async function handleModuleDelete(mod: DeploymentModule) {
@@ -299,6 +340,7 @@ export default function ManagerPacksPage() {
     if (!r.ok) return toast.error(apiError(r, 'Échec de la suppression.'));
     toast.ok('Module supprimé.');
     void loadModules(token);
+    void loadModuleSelection(token);
   }
 
   if (phase === 'loading') {
@@ -316,6 +358,11 @@ export default function ManagerPacksPage() {
     );
   }
 
+  // Options du sélecteur « module de déploiement » (verdict API + modules
+  // listés localement). Le module DÉJÀ lié reste sélectionnable : la relation
+  // n'est jamais perdue par un enregistrement d'un autre champ.
+  const packModuleOptions = buildPackModuleOptions(modules, moduleSelection, f.deploymentModuleId);
+
   return (
     <AppShell me={me} nav={ADMIN_NAV} tenant={{ label: 'Administration' }}>
       <div className="wrap-md">
@@ -324,7 +371,29 @@ export default function ManagerPacksPage() {
           title="Packs (limites de ressources)"
           sub="Gabarits de ressources assignés aux produits. La RAM + CPU d'un pack ACTIVE sont appliquées à l'app de l'utilisateur lors d'un déploiement sur Coolify."
         >
-          <Button onClick={() => setShowForm((v) => !v)}>
+          <Button
+            onClick={() => {
+              if (showForm) {
+                // Fermer = repartir d'un formulaire vierge (l'association
+                // choisie n'est pas conservée pour un pack futur).
+                resetForm();
+                return;
+              }
+              // CRÉATION : le module proposé par l'API est PRÉ-SÉLECTIONNÉ
+              // (auto-sélection non arbitraire) ; l'admin peut le changer ou
+              // le retirer — aucun module n'est imposé quand la règle serveur
+              // ne peut pas trancher.
+              setF((prev) => ({
+                ...prev,
+                deploymentModuleId: resolveInitialModuleId(
+                  prev.deploymentModuleId,
+                  moduleSelection,
+                  modules,
+                ),
+              }));
+              setShowForm(true);
+            }}
+          >
             {showForm ? <IconX size={14} /> : <IconPlus size={14} />}
             {showForm ? 'Fermer' : 'Nouveau pack'}
           </Button>
@@ -365,6 +434,23 @@ export default function ManagerPacksPage() {
                 <Select value={f.maxApps} onChange={(e) => field('maxApps', e.target.value)}>
                   {MAX_APPS_CHOICES.map((c) => (
                     <option key={c.value || 'unlim'} value={c.value}>{c.label}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field
+                label="Module de déploiement"
+                hint={describeModuleSelection(moduleSelection) || 'Module qui portera les applications de ce pack (chaîne PACK → MODULE → SERVEUR).'}
+              >
+                <Select
+                  value={f.deploymentModuleId}
+                  onChange={(e) => field('deploymentModuleId', e.target.value)}
+                  aria-label="module de déploiement"
+                >
+                  <option value="">— Aucun module (pack non provisionnable) —</option>
+                  {packModuleOptions.map((o) => (
+                    <option key={o.id} value={o.id} disabled={!o.selectable}>
+                      {o.label}{o.hint ? ` — ${o.hint}` : ''}
+                    </option>
                   ))}
                 </Select>
               </Field>
@@ -415,8 +501,19 @@ export default function ManagerPacksPage() {
                     <td>
                       <div className="cell-title">{p.name}</div>
                       {p.description && <div className="muted cell-sub">{p.description}</div>}
-                      {p.deploymentModule && (
-                        <div className="muted cell-sub">Module {p.deploymentModule.code}</div>
+                      {p.deploymentModule ? (
+                        <div className="muted cell-sub">
+                          Module {p.deploymentModule.code}
+                          {p.deploymentModule.server?.hostname
+                            ? ` · ${p.deploymentModule.server.hostname}`
+                            : p.deploymentModule.server?.name
+                              ? ` · ${p.deploymentModule.server.name}`
+                              : ''}
+                        </div>
+                      ) : (
+                        <div className="cell-sub">
+                          <Badge tone="amber">Sans module</Badge>
+                        </div>
                       )}
                     </td>
                     <td><Badge tone="violet">{p.ramMb} Mo</Badge></td>

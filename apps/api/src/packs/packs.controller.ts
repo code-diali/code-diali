@@ -41,6 +41,22 @@ export class PacksController {
     return this.packs.findAll();
   }
 
+  /**
+   * Module de déploiement proposé par DÉFAUT pour un nouveau pack.
+   *
+   * Déclaré AVANT `@Get(':id')` : sinon Nest capturerait ce chemin dans la
+   * route paramétrique (« Pack introuvable »). ADMIN-only : c'est une aide à la
+   * saisie de l'administration (auto-sélection des modules existants), jamais
+   * une donnée publique.
+   */
+  @Get('deployment-module-default')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Default deployment module for a new pack (ADMIN)' })
+  getDeploymentModuleDefault() {
+    return this.packs.getDeploymentModuleDefault();
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get one hosting pack (any authenticated)' })
   findOne(@Param('id') id: string) {

@@ -164,5 +164,43 @@ run('TEST 5 — aucun pack → validation serveur NOT_APPLICABLE (info), aucune 
   assert.ok(packSec.items.some((i) => i.status === 'error' && i.label === 'Aucun pack sélectionné'));
 });
 
-console.log(`\n${passed}/5 readiness tests passés.`);
+// ── TEST 6 : pack SANS module ⇒ l'alerte Roadmap reste RÉELLE (bloquante) ──
+// Le correctif « auto-sélection + persistance pack→module » NE DOIT PAS
+// assouplir cette alerte : un pack réellement sans module reste non
+// provisionnable (garde B0 du provisioning) ⇒ le blocage doit subsister.
+run('TEST 6 — pack sans module → « Aucun module de déploiement sur le pack » (bloquant)', () => {
+  const p = productWithServer('portal.example.test');
+  p.pack.deploymentModule = null;
+  const sec = deploySection(p);
+  const mod = sec.items.find((i) => i.label === 'Aucun module de déploiement sur le pack');
+  assert.ok(mod, 'la ligne « aucun module » doit être présente');
+  assert.equal(mod.status, 'error', 'le pack sans module reste BLOQUANT (alerte réelle conservée)');
+});
+
+// ── TEST 7 : après création/modification d'un pack lié ⇒ le Roadmap SE RECALCULE
+// La checklist est une fonction PURE de la payload produit : la recharger après
+// une modification de pack/module suffit à refléter la nouvelle association.
+run('TEST 7 — pack relié à un module (après création/modification) → l’alerte disparaît', () => {
+  // AVANT : le pack n’a pas encore de module ⇒ bloquant.
+  const avant = productWithServer('portal.example.test');
+  avant.pack.deploymentModule = null;
+  const secAvant = deploySection(avant);
+  assert.ok(
+    secAvant.items.some((i) => i.status === 'error' && i.label === 'Aucun module de déploiement sur le pack'),
+    'avant liaison : alerte présente',
+  );
+
+  // APRÈS : le pack porte un module + un serveur Coolify ⇒ plus aucun bloquant.
+  const apres = productWithServer('portal.example.test');
+  const secApres = deploySection(apres);
+  assert.ok(
+    !secApres.items.some((i) => i.label === 'Aucun module de déploiement sur le pack'),
+    'après liaison : l’alerte « aucun module » a disparu',
+  );
+  const mod = secApres.items.find((i) => i.label.startsWith('Module de déploiement :'));
+  assert.equal(mod.status, 'ok');
+  assert.equal(findServeur(secApres.items).status, 'ok');
+});
+
+console.log(`\n${passed}/7 readiness tests passés.`);
 if (process.exitCode) process.exit(process.exitCode);
