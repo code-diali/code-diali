@@ -35,12 +35,16 @@ Coolify). Aucun installateur web n'est requis (feature future, CLAUDE.md §5).
 **Ubuntu 20.04+ / Debian 11+** vierge, connecté en root :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/v5.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/installer-v1.0.0/install.sh | bash
 ```
+
+Deux tags immuables distincts : **`installer-v1.0.0`** est le point d'entrée de
+l'installateur (le `install.sh` servi par `raw.githubusercontent.com`), **`v1.0.0`**
+est le tag du **code applicatif** installé par défaut.
 
 Il enchaîne : détection système + contrôles matériel/réseau → installation de
 **Git, Docker Engine et Docker Compose** (si absents) → résolution du tag Git
-`v5.1` en **SHA de commit** puis téléchargement du code à ce SHA (dépôt public,
+`v1.0.0` en **SHA de commit** puis téléchargement du code à ce SHA (dépôt public,
 **aucun token**) → génération locale des secrets → saisie masquée de
 l'administrateur → base PostgreSQL + migrations + seed administrateur →
 `deploy/scripts/install-standalone.sh` (couche autonome : `:443` public,

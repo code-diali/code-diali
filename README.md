@@ -17,20 +17,27 @@ by the owner. See `DECISIONS.md`.
 Sur un VPS **Ubuntu 20.04+** ou **Debian 11+** vierge, connecté en **root** :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/v5.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/installer-v1.0.0/install.sh | bash
 ```
 
-Le tag Git `v5.1` est le point d'entrée stable de cette publication : il pointe
-vers le commit central qui contient réellement `install.sh` ainsi que les
-correctifs v5.1. Pour figer explicitement l'installateur, remplacer `v5.1` par le
-SHA du commit correspondant :
+Deux tags immuables distincts, à ne pas confondre :
+
+- **`installer-v1.0.0`** — le **point d'entrée de l'installateur** (le fichier
+  `install.sh` servi par `raw.githubusercontent.com`). Ce tag est immuable : le
+  script exécuté ne change jamais d'une installation à l'autre.
+- **`v1.0.0`** — le **tag du code applicatif** installé par défaut. Il est
+  résolu en **SHA complet** avant tout téléchargement (jamais depuis une
+  branche).
+
+Pour figer explicitement l'installateur, remplacer `installer-v1.0.0` par le SHA
+du commit correspondant :
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/<SHA>/install.sh | bash
 ```
 
 Dans tous les cas, le **code applicatif** installé est téléchargé au SHA complet
-résolu depuis le tag `v5.1` (ou depuis `CODE_DIALI_COMMIT` si un SHA explicite
+résolu depuis le tag `v1.0.0` (ou depuis `CODE_DIALI_COMMIT` si un SHA explicite
 est fourni) — **aucun token GitHub** n'est requis (dépôt public) et rien n'est
 téléchargé depuis une branche.
 

@@ -45,9 +45,14 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: ci
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: code_diali_ci
+          # Identites alignees sur les gardes fail-closed des specs e2e :
+          # role « icode », mot de passe explicite, base « icode_host_pro_ci »
+          # (base autorisee par wallet-payment.e2e-spec.ts). Mot de passe
+          # SYNTHETIQUE et propre au conteneur jetable du job : aucun secret
+          # reel, aucun acces hors du runner.
+          POSTGRES_USER: icode
+          POSTGRES_PASSWORD: ci_local_only
+          POSTGRES_DB: icode_host_pro_ci
         ports:
           - 5432:5432
         options: >-
@@ -56,7 +61,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
-      DATABASE_URL: postgresql://ci@localhost:5432/code_diali_ci
+      DATABASE_URL: postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_ci
       PORT: 3000
       ORDER_SWEEP_ENABLED: 'false'
       RENEWAL_SWEEP_ENABLED: 'false'
@@ -139,24 +144,24 @@ jobs:
         env:
           COMPOSE_PROJECT_NAME: ci-code-diali
           OPS_NETWORK: ci-code-diali_default
-          PG_USER: ci
-          PG_PASSWORD: ''
-          PG_DB: code_diali_ci
+          PG_USER: icode
+          PG_PASSWORD: ci_local_only
+          PG_DB: icode_host_pro_ci
           JWT_SECRET: ''
           ENCRYPTION_KEY: ''
           PUBLIC_BASE_URL: https://example.invalid
           WEB_ORIGIN: https://example.invalid
           NEXT_PUBLIC_API_URL: https://example.invalid
-          DATABASE_URL_OPS: postgresql://ci@db:5432/code_diali_ci?schema=public
+          DATABASE_URL_OPS: postgresql://icode:ci_local_only@db:5432/icode_host_pro_ci?schema=public
           EXPECTED_DB_HOST: db
-          EXPECTED_DB_NAME: code_diali_ci
+          EXPECTED_DB_NAME: icode_host_pro_ci
           BACKUP_HOST_DIR: /tmp/code-diali-backup
-          DATABASE_URL_RESTORE: postgresql://ci@db:5432/code_diali_ci_restore?schema=public
-          EXPECTED_DB_NAME_RESTORE: code_diali_ci_restore
+          DATABASE_URL_RESTORE: postgresql://icode:ci_local_only@db:5432/icode_host_pro_ci_restore?schema=public
+          EXPECTED_DB_NAME_RESTORE: icode_host_pro_ci_restore
           RESTORE_HOST_DIR: /tmp/code-diali-restore
           RESTORE_MANIFEST: /restore/SHA256SUMS-test.txt
           PAYMENT_SEED_ALLOW_TEST_METHODS: 'true'
-          PAYMENT_SEED_EXPECTED_DATABASE: code_diali_ci
+          PAYMENT_SEED_EXPECTED_DATABASE: icode_host_pro_ci
         run: |
           set -euo pipefail
           mkdir -p /tmp/code-diali-backup /tmp/code-diali-restore
@@ -185,7 +190,7 @@ jobs:
         # c4-rollback) s'exécutent dans l'étape dédiée ci-dessous : elles
         # exigent chacune SA base dédiée (garde current_database()) — impossible
         # de les mixter avec la base CI principale. Leurs bases sont refabriquées
-        # à l'étape « bases dédiées » (migrate complet, 60 migrations, puis
+        # à l'étape « bases dédiées » (migrate complet, 69 migrations, puis
         # retrait des tables C1/C3/C4 pour l'état pré-migratoire).
         run: |
           set -euo pipefail
@@ -213,15 +218,17 @@ jobs:
         # jamais effacées.
         run: |
           set -euo pipefail
-          PSQL="psql postgresql://ci@localhost:5432/postgres -v ON_ERROR_STOP=1 -q"
-          $PSQL -c 'CREATE DATABASE code_diali_c3premig'
-          $PSQL -c 'CREATE DATABASE code_diali_c4premig'
-          $PSQL -c 'CREATE DATABASE code_diali_c4test'
-          for db in code_diali_c3premig code_diali_c4premig code_diali_c4test; do
-            DATABASE_URL="postgresql://ci@localhost:5432/$db" \
+          # Role « icode » : superuser du conteneur CI (CREATE DATABASE) et
+          # identite attendue par les gardes current_database() des suites.
+          PSQL="psql postgresql://icode:ci_local_only@localhost:5432/postgres -v ON_ERROR_STOP=1 -q"
+          $PSQL -c 'CREATE DATABASE icode_host_pro_c3premig'
+          $PSQL -c 'CREATE DATABASE icode_host_pro_c4premig'
+          $PSQL -c 'CREATE DATABASE icode_host_pro_c4test'
+          for db in icode_host_pro_c3premig icode_host_pro_c4premig icode_host_pro_c4test; do
+            DATABASE_URL="postgresql://icode:ci_local_only@localhost:5432/$db" \
               pnpm -C apps/api exec prisma migrate deploy
           done
-          psql "postgresql://ci@localhost:5432/code_diali_c3premig" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c3premig" -v ON_ERROR_STOP=1 <<'SQL'
           DROP TABLE IF EXISTS "OrderProvisioningTracking";
           DROP TABLE IF EXISTS "HostingServiceAllocation";
           DROP TABLE IF EXISTS "HostingService" CASCADE;
@@ -231,7 +238,7 @@ jobs:
           DROP TABLE IF EXISTS "C4ReleaseEvidence";
           DROP TABLE IF EXISTS "C4ReadinessProof";
           SQL
-          psql "postgresql://ci@localhost:5432/code_diali_c4premig" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c4premig" -v ON_ERROR_STOP=1 <<'SQL'
           DROP TABLE IF EXISTS "C4ProviderAttempt";
           DROP TABLE IF EXISTS "C4Takeover";
           DROP TABLE IF EXISTS "C4StopRequest";
@@ -246,10 +253,10 @@ jobs:
         # base héritée d'un run précédent casse ici, pas au milieu des tests.
         run: |
           set -euo pipefail
-          psql "postgresql://ci@localhost:5432/code_diali_c3premig" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c3premig" -v ON_ERROR_STOP=1 <<'SQL'
           DO $$
           BEGIN
-            IF current_database() <> 'code_diali_c3premig' THEN
+            IF current_database() <> 'icode_host_pro_c3premig' THEN
               RAISE EXCEPTION 'c3premig: identité % inattendue', current_database();
             END IF;
             IF to_regclass('public."OrderProvisioningTracking"') IS NOT NULL
@@ -263,10 +270,10 @@ jobs:
             END IF;
           END $$;
           SQL
-          psql "postgresql://ci@localhost:5432/code_diali_c4premig" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c4premig" -v ON_ERROR_STOP=1 <<'SQL'
           DO $$
           BEGIN
-            IF current_database() <> 'code_diali_c4premig' THEN
+            IF current_database() <> 'icode_host_pro_c4premig' THEN
               RAISE EXCEPTION 'c4premig: identité % inattendue', current_database();
             END IF;
             IF to_regclass('public."C4ProviderAttempt"') IS NOT NULL
@@ -283,10 +290,10 @@ jobs:
             END IF;
           END $$;
           SQL
-          psql "postgresql://ci@localhost:5432/code_diali_c4test" -v ON_ERROR_STOP=1 <<'SQL'
+          psql "postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c4test" -v ON_ERROR_STOP=1 <<'SQL'
           DO $$
           BEGIN
-            IF current_database() <> 'code_diali_c4test' THEN
+            IF current_database() <> 'icode_host_pro_c4test' THEN
               RAISE EXCEPTION 'c4test: identité % inattendue', current_database();
             END IF;
             IF to_regclass('public."C4ProviderAttempt"') IS NULL
@@ -301,14 +308,14 @@ jobs:
 
       - name: Tests e2e legacy 17B (4 suites, bases dédiées)
         # 3 suites = 3 bases (une garde d'identité par suite) ; c4-release et
-        # c4-rollback partagent code_diali_c4test (lancées ensemble).
+        # c4-rollback partagent icode_host_pro_c4test (lancées ensemble).
         run: |
           set -euo pipefail
           export ENCRYPTION_KEY="$(cat "$RUNNER_TEMP/encryption.key")"
           export JWT_SECRET="$(cat "$RUNNER_TEMP/jwt.key")"
-          DATABASE_URL="postgresql://ci@localhost:5432/code_diali_c3premig" \
+          DATABASE_URL="postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c3premig" \
             pnpm -C apps/api exec jest --config ./test/jest-e2e.json --runInBand c3-premig
-          DATABASE_URL="postgresql://ci@localhost:5432/code_diali_c4premig" \
+          DATABASE_URL="postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c4premig" \
             pnpm -C apps/api exec jest --config ./test/jest-e2e.json --runInBand c4-premig
-          DATABASE_URL="postgresql://ci@localhost:5432/code_diali_c4test" \
+          DATABASE_URL="postgresql://icode:ci_local_only@localhost:5432/icode_host_pro_c4test" \
             pnpm -C apps/api exec jest --config ./test/jest-e2e.json --runInBand c4-release c4-rollback

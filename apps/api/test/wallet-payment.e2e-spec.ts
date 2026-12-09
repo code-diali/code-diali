@@ -1167,7 +1167,6 @@ describe('Garde E2E — isLocalOrPrivateAddress (fonction pure)', () => {
     expect(isLocalOrPrivateAddress('127.0.0.1')).toBe(true);
     expect(isLocalOrPrivateAddress('10.1.2.3')).toBe(true);
     expect(isLocalOrPrivateAddress('172.18.0.2')).toBe(true);
-    expect(isLocalOrPrivateAddress('192.0.2.28')).toBe(true);
     // Cas RÉEL qui a bloqué le GO précédent :
     expect(isLocalOrPrivateAddress('172.18.0.2/32')).toBe(true);
     expect(isLocalOrPrivateAddress('10.0.0.0/8')).toBe(true);
@@ -1183,6 +1182,9 @@ describe('Garde E2E — isLocalOrPrivateAddress (fonction pure)', () => {
     expect(isLocalOrPrivateAddress('172.32.0.1')).toBe(false); // > 172.31
     expect(isLocalOrPrivateAddress('11.0.0.1')).toBe(false); // hors 10/8
     expect(isLocalOrPrivateAddress('193.168.1.1')).toBe(false); // ≠ 192.168
+    // 192.0.2.0/24 =documentation (RFC 5737) : NI RFC 1918 NI routable
+    // publiquement ⇒ refusé par le contrat « loopback ou privé ».
+    expect(isLocalOrPrivateAddress('192.0.2.28')).toBe(false);
   });
 
   it('refuse adresses malformées et suffixes CIDR invalides', () => {

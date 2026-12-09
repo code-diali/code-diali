@@ -2,12 +2,16 @@
 # =============================================================================
 # CODE DIALI — INSTALLATEUR UNE COMMANDE (Ubuntu / Debian, VPS vierge)
 # =============================================================================
-#   curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/v5.1/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/installer-v1.0.0/install.sh | bash
+#
+# Ce script est l'INSTALLATEUR (point d'entrée) : il est servi par le tag
+# immuable `installer-v1.0.0` afin que le script exécuté ne change jamais
+# d'une installation à l'autre (rien n'est téléchargé depuis une branche).
 #
 # Le CODE applicatif est TOUJOURS téléchargé depuis une référence Git immuable
-# (tag v5.1 par défaut), résolue en SHA complet avant le téléchargement — jamais
-# depuis une branche : l'installation est reproductible. Aucun token GitHub
-# n'est requis (dépôt public).
+# (tag `v1.0.0` par défaut), résolue en SHA complet avant le téléchargement —
+# jamais depuis une branche : l'installation est reproductible. Aucun token
+# GitHub n'est requis (dépôt public).
 #
 # Engagement de ce script :
 #   - aucun secret n'est écrit dans les journaux (mot de passe jamais affiché) ;
@@ -18,9 +22,10 @@
 set -Eeuo pipefail
 umask 077
 
-# Tag de publication par défaut. Un SHA complet peut être fourni pour figer
-# explicitement la version du code applicatif.
-CODE_DIALI_COMMIT="${CODE_DIALI_COMMIT:-v5.1}"
+# Référence Git du CODE applicatif installé par défaut : le tag de release
+# `v1.0.0` (immuable, jamais déplacé). Un SHA complet peut être fourni pour
+# figer explicitement la version du code applicatif.
+CODE_DIALI_COMMIT="${CODE_DIALI_COMMIT:-v1.0.0}"
 CODE_DIALI_REPO="${CODE_DIALI_REPO:-code-diali/code-diali}"
 CODE_DIALI_DIR="${CODE_DIALI_DIR:-/opt/code-diali}"
 CODE_DIALI_DATA_ROOT="${CODE_DIALI_DATA_ROOT:-/var/lib/code-diali}"
@@ -240,7 +245,7 @@ resolve_code_commit() {
 
   CODE_DIALI_COMMIT="${peeled:-$direct}"
   [[ "$CODE_DIALI_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-    || die "Référence Git introuvable ou invalide : ${requested}"
+    || die "Référence Git introuvable ou invalide : « ${requested} » — attendu : un tag publié du dépôt (défaut : v1.0.0) ou un SHA complet de 40 caractères. Dépôt public, aucun token GitHub requis ; vérifiez le nom exact de la référence."
   ok "Référence ${requested} résolue vers le commit ${CODE_DIALI_COMMIT}"
 }
 
@@ -412,9 +417,9 @@ setup_firewall() {
 # =============================================================================
 # NOTE D'ARCHITECTURE : l'installateur enchaîne LUI-MÊME les étapes de la base
 # (mêmes clés, mêmes commandes compose que deploy/install.sh, mais avec `-T`
-# et sans jamais régénérer un secret en reprise). Le commit publié contient
-# les correctifs v5.1 ; le parcours « une commande » reste autonome et
-# reproductible.
+# et sans jamais régénérer un secret en reprise). Le code applicatif installé
+# par défaut est le tag de release `v1.0.0` (résolu en SHA complet) ; le
+# parcours « une commande » reste autonome et reproductible.
 PROJECT_NAME="$CODE_DIALI_PROJECT"
 ENV_FILE="$CODE_DIALI_DIR/deploy/.env"
 
@@ -764,7 +769,7 @@ usage() {
   cat <<'EOF'
 CODE DIALI — installateur une commande (Ubuntu / Debian, root).
 
-  curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/v5.1/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/code-diali/code-diali/installer-v1.0.0/install.sh | bash
 
 Variables d'environnement (installation non interactive) :
   INSTALL_ADMIN_EMAIL     e-mail du nouvel administrateur
@@ -774,7 +779,7 @@ Variables d'environnement (installation non interactive) :
   CODE_DIALI_DIR          répertoire d'installation (défaut /opt/code-diali)
   CODE_DIALI_INTERNAL_PORT port d'écoute interne (défaut 3443)
   CODE_DIALI_COMMIT       tag Git ou SHA complet du code applicatif
-                           (défaut : tag v5.1, résolu en SHA avant téléchargement)
+                           (défaut : tag v1.0.0, résolu en SHA avant téléchargement)
   CODE_DIALI_TARBALL_URL  source alternative du code applicatif (archive .tar.gz
                            en HTTP(S) : miroir, air-gap ou recette). Par défaut :
                            archive officielle du commit épinglé (SHA vérifié).
