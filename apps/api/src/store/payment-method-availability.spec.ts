@@ -4,6 +4,7 @@ import {
   hasTransferCoordinates,
   isUnconfiguredMarker,
   isUsablePaymentMethod,
+  pickTransferMethod,
   publicPaymentMethodView,
 } from './payment-method-availability';
 
@@ -289,6 +290,76 @@ describe('payment-method-availability (disponibilité réelle)', () => {
       );
       expect(cardView!.pending).toBe(true);
       expect(transferView!.pending).toBe(false);
+    });
+  });
+
+  // ── MOYEN DE VIREMENT AFFICHABLE (coordonnées réellement exploitables) ────
+  // Source UNIQUE des coordonnées bancaires affichées au client (checkout ET
+  // recharge du portefeuille) : on ne propose JAMAIS un virement sans
+  // destination réelle (IBAN, ou bénéficiaire + banque).
+  describe('pickTransferMethod', () => {
+    const vir = (over: Record<string, unknown> = {}) => ({
+      id: 'vir-1',
+      name: 'Virement bancaire',
+      type: PaymentMethodType.BANK_TRANSFER,
+      isActive: true,
+      config: { beneficiary: 'CODE DIALI', bankName: 'Banque', iban: 'FR00 0000' },
+      ...over,
+    });
+
+    it('retourne le PREMIER virement actif avec coordonnées réelles', () => {
+      const view = pickTransferMethod([
+        vir({ id: 'vir-1' }),
+        vir({ id: 'vir-2' }),
+      ]);
+      expect(view).not.toBeNull();
+      expect(view!.id).toBe('vir-1');
+      expect(view!.type).toBe(PaymentMethodType.BANK_TRANSFER);
+      expect(view!.config).toEqual({
+        beneficiary: 'CODE DIALI',
+        bankName: 'Banque',
+        iban: 'FR00 0000',
+      });
+    });
+
+    it('ignore les virements INACTIFS', () => {
+      const view = pickTransferMethod([
+        vir({ id: 'vir-off', isActive: false }),
+        vir({ id: 'vir-on' }),
+      ]);
+      expect(view!.id).toBe('vir-on');
+    });
+
+    it('ignore un virement SANS coordonnées réelles (marqueur « non configuré »)', () => {
+      const view = pickTransferMethod([
+        vir({ id: 'vir-vide', config: { configurationRequired: true } }),
+        vir({ id: 'vir-partiel', config: { beneficiary: 'CODE DIALI' } }),
+        vir({ id: 'vir-ok' }),
+      ]);
+      expect(view!.id).toBe('vir-ok');
+    });
+
+    it('ignore les cartes et les autres types (jamais un moyen de virement)', () => {
+      const view = pickTransferMethod([
+        {
+          id: 'card-1',
+          name: 'Carte',
+          type: PaymentMethodType.CARD,
+          isActive: true,
+          config: { iban: 'FR00 0000' },
+        },
+      ]);
+      expect(view).toBeNull();
+    });
+
+    it('aucun virement exploitable → null (le client ne peut pas déposer)', () => {
+      expect(pickTransferMethod([])).toBeNull();
+      expect(
+        pickTransferMethod([
+          vir({ isActive: false }),
+          vir({ config: { configurationRequired: true } }),
+        ]),
+      ).toBeNull();
     });
   });
 });

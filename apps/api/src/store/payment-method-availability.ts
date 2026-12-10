@@ -183,6 +183,46 @@ export function publicPaymentMethodView(
 }
 
 /**
+ * VUE PUBLIQUE d'un moyen de virement réellement exploitable (coordonnées
+ * bancaires réelles + moyen actif). Aucune clé secrète : c'est exactement la
+ * même configuration que celle déjà exposée au client par
+ * `GET /store/payment-methods` (les secrets carte vivent dans `configEnc`).
+ */
+export interface TransferMethodView {
+  id: string;
+  name: string;
+  type: string;
+  config: PrismaConfig;
+}
+
+/**
+ * CHOIX du moyen de virement affiché au client (source UNIQUE des
+ * coordonnées bancaires, pour le checkout ET pour la recharge du portefeuille).
+ *
+ * RÈGLE : le PREMIER moyen de virement ACTIF dont les coordonnées sont
+ * RÉELLES (IBAN, ou bénéficiaire + banque — cf. `hasTransferCoordinates`).
+ * Un moyen sans coordonnées, inactif ou marqué « configurationRequired » est
+ * IGNORÉ : l'afficher au client serait lui proposer un virement impossible.
+ */
+export function pickTransferMethod(
+  methods: readonly {
+    id: string;
+    name: string;
+    type: PaymentMethodType | string;
+    isActive: boolean;
+    config: PrismaConfig;
+  }[],
+): TransferMethodView | null {
+  for (const m of methods) {
+    if (!m.isActive) continue;
+    if (!isTransferMethodType(m.type)) continue;
+    if (!hasTransferCoordinates(m.config)) continue;
+    return { id: m.id, name: m.name, type: String(m.type), config: m.config };
+  }
+  return null;
+}
+
+/**
  * Verdict lisible pour l'ADMIN (aucun secret, jamais d'IBAN complet).
  * Explique pourquoi un moyen activé reste « en attente de configuration ».
  */

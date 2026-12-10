@@ -27,6 +27,22 @@ export class CreateRechargeDto {
   @IsString()
   @MaxLength(280)
   note?: string;
+
+  /**
+   * Référence de virement DÉCLARÉE PAR LE CLIENT (le libellé qu'il a porté sur
+   * son virement) — sert au RAPPROCHEMENT par l'équipe.
+   *
+   * DISTINCTE de la référence de rapprochement BANCAIRE (`bankRef`), saisie
+   * par l'ADMIN à la validation : celle-ci identifie l'encaissement constaté
+   * (unicité PostgreSQL). La référence déclarée par le client n'ouvre AUCUN
+   * droit : le dépôt reste `PENDING` jusqu'à validation.
+   */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(3)
+  @MaxLength(64)
+  clientBankRef?: string;
 }
 
 export class RejectRechargeDto {

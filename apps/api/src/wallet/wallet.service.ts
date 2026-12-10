@@ -39,6 +39,8 @@ export interface CreateRechargeInput {
   note?: string | null;
   proof?: { fileName: string; path: string; mime: string } | null;
   paymentMethodId?: string | null;
+  /** Référence de virement DÉCLARÉE PAR LE CLIENT (rapprochement équipe). */
+  clientBankRef?: string | null;
 }
 
 export interface ApplyResult {
@@ -465,6 +467,7 @@ export class WalletService {
     status: WalletTxStatus;
     createdAt: Date;
     proofFileName: string | null;
+    clientBankRef: string | null;
   }> {
     this.assertAmount(input.amountCents);
     if (input.amountCents < RECHARGE_MIN_CENTS) {
@@ -475,6 +478,7 @@ export class WalletService {
     }
 
     let lastError: unknown = null;
+    const clientBankRef = input.clientBankRef?.trim() || null;
     for (let attempt = 0; attempt < 3; attempt++) {
       const reference = `RCH-${randomBytes(5).toString('hex').toUpperCase()}`;
       try {
@@ -487,6 +491,9 @@ export class WalletService {
             idempotencyKey: `recharge:${randomBytes(12).toString('hex')}`,
             reference,
             note: input.note?.trim() || null,
+            // Référence DÉCLARÉE par le client (aide au rapprochement) : elle
+            // n'ouvre aucun droit et n'est jamais lue comme un encaissement.
+            clientBankRef,
             proofFileName: input.proof?.fileName ?? null,
             proofPath: input.proof?.path ?? null,
             proofMime: input.proof?.mime ?? null,
@@ -501,6 +508,7 @@ export class WalletService {
           status: row.status,
           createdAt: row.createdAt,
           proofFileName: row.proofFileName,
+          clientBankRef: row.clientBankRef,
         };
       } catch (err) {
         lastError = err;

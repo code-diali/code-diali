@@ -5,7 +5,7 @@ import * as bcrypt from 'bcryptjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import request = require('supertest');
-import { Role, WalletTxStatus } from '@prisma/client';
+import { PaymentMethodType, Role, WalletTxStatus } from '@prisma/client';
 import { AppModule } from './../src/app.module';
 import { PrismaService } from './../src/prisma/prisma.service';
 import { GlobalPrefix } from './../src/config/constants';
@@ -16,6 +16,7 @@ import {
   PanelTransportFactory,
 } from './../src/servers/panel-transport.factory';
 import { WalletService } from './../src/wallet/wallet.service';
+import { hasTransferCoordinates } from './../src/store/payment-method-availability';
 
 // Sweep (timer) OFF : aucune ligne de ce test ne dépend du sweep.
 process.env.ORDER_SWEEP_ENABLED = 'false';
@@ -63,6 +64,10 @@ describe('Portefeuille & recharge virement (e2e, P6)', () => {
   let bobRecharge1 = ''; // concurrence (E)
   const rechargeIds: string[] = [];
   const proofPaths: string[] = [];
+  // V1 M1 — moyen de virement CONFIGURED (fixture propre à cette exécution) :
+  // la recharge par virement exige des coordonnées bancaires réelles, sinon
+  // le serveur REFUSE le dépôt (gate serveur, avant toute écriture).
+  let transferMethodId = '';
 
   const mailTransportStub = { sendMail: jest.fn().mockResolvedValue(undefined) };
   const mailFactoryStub = {
@@ -136,6 +141,24 @@ describe('Portefeuille & recharge virement (e2e, P6)', () => {
     await mkUser(adminEmail, Role.ADMIN, 'Admin P6');
     await mkUser(aliceEmail, Role.USER, 'Alice P6');
     await mkUser(bobEmail, Role.USER, 'Bob P6');
+
+    // V1 M1 — virement RÉELLEMENT configuré (coordonnées saisies) : sans lui,
+    // le gate serveur refuse tout dépôt (aucune écriture). Fixture unique par
+    // exécution (nom unique) et supprimée en fin de suite.
+    const transferMethod = await prisma.paymentMethod.create({
+      data: {
+        name: `VIR-P6-${stamp}`,
+        type: PaymentMethodType.BANK_TRANSFER,
+        isActive: true,
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: `FR00 0000 0000 0000 0000 0000 ${stamp.slice(-4).toUpperCase()}`,
+        },
+      },
+    });
+    transferMethodId = transferMethod.id;
+
     adminToken = await login(adminEmail);
     aliceToken = await login(aliceEmail);
     bobToken = await login(bobEmail);
@@ -185,6 +208,11 @@ describe('Portefeuille & recharge virement (e2e, P6)', () => {
     }).catch(() => {});
     await prisma.customer.deleteMany({ where: { email: { in: [aliceEmail, bobEmail] } } }).catch(() => {});
     await prisma.user.deleteMany({ where: { email: { in: [aliceEmail, bobEmail, adminEmail] } } }).catch(() => {});
+    // V1 M1 — la fixture « virement configuré » est retirée (jamais de trace
+    // laissée dans la base partagée du chantier).
+    if (transferMethodId) {
+      await prisma.paymentMethod.deleteMany({ where: { id: transferMethodId } }).catch(() => {});
+    }
     const dir = path.resolve(process.cwd(), 'storage', 'wallet-proofs');
     for (const f of proofPaths) {
       try {
@@ -735,6 +763,167 @@ describe('Portefeuille & recharge virement (e2e, P6)', () => {
       });
       if (row.proofPath) proofPaths.push(row.proofPath);
       expect(row.status).toBe(WalletTxStatus.PENDING);
+    });
+  });
+
+  // ── I — coordonnées bancaires affichées + référence DÉCLARÉE par le client ──
+  // 1. le client reçoit les coordonnées réellement configurées par l'admin ;
+  // 2. la référence qu'il déclare est enregistrée, restituée et visible par
+  //    l'admin (rapprochement) — SANS jamais accorder de crédit ;
+  // 3. sans coordonnées configurées, le serveur REFUSE le dépôt (409) et
+  //    n'écrit RIEN (aucune ligne, aucun justificatif conservé).
+  describe('I — V1 M1 : coordonnées bancaires (affichées) + référence client', () => {
+    it('I1 — GET /client/wallet/topup/bank-details → coordonnées ADMIN affichées au client', async () => {
+      await request(app.getHttpServer())
+        .get(`/${GlobalPrefix}/client/wallet/topup/bank-details`)
+        .expect(401);
+
+      const res = await request(app.getHttpServer())
+        .get(`/${GlobalPrefix}/client/wallet/topup/bank-details`)
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .expect(200);
+      expect(res.body.enabled).toBe(true);
+      expect(res.body.configured).toBe(true);
+      expect(res.body.method.type).toBe(PaymentMethodType.BANK_TRANSFER);
+      // Les coordonnées affichées sont BIEN celles configurées par l'admin.
+      const cfg = res.body.method.config as Record<string, string>;
+      expect(cfg.beneficiary).toBe('CODE DIALI');
+      expect(cfg.bankName).toBe('Banque de test');
+      expect(String(cfg.iban)).toMatch(/^FR00 /);
+      expect(res.body.reason).toBeNull();
+    });
+
+    it('I2 — dépôt avec référence client → enregistrée, restituée, vue par l’admin, AUCUN crédit', async () => {
+      const clientRef = `VIR-CLIENT-${stamp}`;
+      const balBefore = await balanceOf(aliceEmail);
+      const res = await uploadRecharge(
+        aliceToken,
+        { amountCents: '4200', clientBankRef: clientRef },
+        { buffer: PNG_1PX, filename: 'proof-i2.png' },
+      ).expect(201);
+      const id = res.body.id as string;
+      rechargeIds.push(id);
+      expect(res.body.clientBankRef).toBe(clientRef);
+      expect(res.body.status).toBe(WalletTxStatus.PENDING);
+      // La référence est PERSISTÉE et distincte de la référence BANCAIRE de l'admin.
+      const row = await prisma.walletTransaction.findUniqueOrThrow({ where: { id } });
+      expect(row.clientBankRef).toBe(clientRef);
+      expect(row.bankRef).toBeNull();
+      if (row.proofPath) proofPaths.push(row.proofPath);
+
+      // L'admin voit la référence déclarée (recherche `q`) et peut la distinguer
+      // de SA référence de rapprochement (celle-ci reste vide à ce stade).
+      const list = await request(app.getHttpServer())
+        .get(
+          `/${GlobalPrefix}/store/admin/wallet/recharges?q=${encodeURIComponent(clientRef)}`,
+        )
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      const found = (
+        list.body.items as { id: string; clientBankRef?: string | null; bankRef?: string | null }[]
+      ).find((r) => r.id === id);
+      expect(found).toBeTruthy();
+      expect(found!.clientBankRef).toBe(clientRef);
+      expect(found!.bankRef).toBeNull();
+
+      // Le client retrouve SA propre référence dans son historique.
+      const history = await request(app.getHttpServer())
+        .get(`/${GlobalPrefix}/client/wallet/transactions`)
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .expect(200);
+      const mine = (history.body.items as Record<string, unknown>[]).find((t) => t.id === id);
+      expect(mine).toBeTruthy();
+      expect(mine!.clientBankRef).toBe(clientRef);
+      // La référence BANCAIRE interne n'est JAMAIS renvoyée au client.
+      expect(mine!.bankRef).toBeUndefined();
+
+      // AUCUN crédit : une référence client n'accorde RIEN.
+      expect(await balanceOf(aliceEmail)).toBe(balBefore);
+      expect(row.status).toBe(WalletTxStatus.PENDING);
+    });
+
+    it('I3 — référence client invalide (< 3 ou > 64 caractères) → 400, AUCUNE écriture', async () => {
+      const rowsBefore = await prisma.walletTransaction.count({
+        where: { customer: { email: aliceEmail } },
+      });
+      await uploadRecharge(
+        aliceToken,
+        { amountCents: '2000', clientBankRef: 'AB' },
+        { buffer: PNG_1PX, filename: 'proof-i3a.png' },
+      ).expect(400);
+      await uploadRecharge(
+        aliceToken,
+        { amountCents: '2000', clientBankRef: 'A'.repeat(65) },
+        { buffer: PNG_1PX, filename: 'proof-i3b.png' },
+      ).expect(400);
+      expect(
+        await prisma.walletTransaction.count({
+          where: { customer: { email: aliceEmail } },
+        }),
+      ).toBe(rowsBefore);
+    });
+
+    it('I4 — coordonnées bancaires NON configurées → 409 BANK_TRANSFER_NOT_CONFIGURED, AUCUNE écriture', async () => {
+      // On désactive TEMPORAIREMENT tous les virements configurés (état
+      // restauré dans le `finally`) : le dépôt doit être refusé par le serveur.
+      const configured = await prisma.paymentMethod.findMany({
+        where: { isActive: true },
+        select: { id: true, config: true },
+      });
+      const toDeactivate = configured
+        .filter((m) => hasTransferCoordinates(m.config))
+        .map((m) => m.id);
+      expect(toDeactivate.length).toBeGreaterThan(0);
+
+      const dir = path.resolve(process.cwd(), 'storage', 'wallet-proofs');
+      const filesBefore = fs.existsSync(dir) ? fs.readdirSync(dir).length : 0;
+      const rowsBefore = await prisma.walletTransaction.count({
+        where: { customer: { email: aliceEmail } },
+      });
+      const balBefore = await balanceOf(aliceEmail);
+
+      try {
+        for (const id of toDeactivate) {
+          await prisma.paymentMethod.update({
+            where: { id },
+            data: { isActive: false },
+          });
+        }
+
+        const res = await uploadRecharge(
+          aliceToken,
+          { amountCents: '3300', clientBankRef: `VIR-I4-${stamp}` },
+          { buffer: PNG_1PX, filename: 'proof-i4.png' },
+        ).expect(409);
+        expect((res.body as { code?: string }).code).toBe('BANK_TRANSFER_NOT_CONFIGURED');
+        expect((res.body as { capability?: string }).capability).toBe('bankTransferTopup');
+
+        // AUCUNE écriture : aucune ligne, aucun justificatif conservé, solde intact.
+        expect(
+          await prisma.walletTransaction.count({
+            where: { customer: { email: aliceEmail } },
+          }),
+        ).toBe(rowsBefore);
+        expect(await balanceOf(aliceEmail)).toBe(balBefore);
+        expect(fs.existsSync(dir) ? fs.readdirSync(dir).length : 0).toBe(filesBefore);
+      } finally {
+        for (const id of toDeactivate) {
+          await prisma.paymentMethod
+            .update({ where: { id }, data: { isActive: true } })
+            .catch(() => {});
+        }
+      }
+
+      // État restauré : le dépôt redevient possible.
+      const ok = await uploadRecharge(
+        aliceToken,
+        { amountCents: '1100' },
+        { buffer: PNG_1PX, filename: 'proof-i4b.png' },
+      ).expect(201);
+      const row = await prisma.walletTransaction.findUniqueOrThrow({
+        where: { id: ok.body.id },
+      });
+      if (row.proofPath) proofPaths.push(row.proofPath);
     });
   });
 });

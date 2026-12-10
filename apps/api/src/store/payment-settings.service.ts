@@ -12,6 +12,8 @@ import {
 import {
   hasTransferCoordinates,
   isTransferMethodType,
+  pickTransferMethod,
+  type TransferMethodView,
 } from './payment-method-availability';
 
 /** Parcours de paiement pilotés par `PaymentSettings` (interrupteurs indépendants). */
@@ -191,6 +193,45 @@ export class PaymentSettingsService {
       cardTopupEnabled: updated.cardTopupEnabled,
       bankTransferTopupEnabled: updated.bankTransferTopupEnabled,
     };
+  }
+
+  /**
+   * MOYEN DE VIREMENT AFFICHABLE AU CLIENT — source UNIQUE des coordonnées
+   * bancaires utilisées par les DEUX parcours de virement (règlement d'une
+   * commande ET recharge du portefeuille) : le premier moyen de virement ACTIF
+   * dont les coordonnées sont RÉELLES.
+   *
+   * Jamais de secret : seule la configuration PUBLIQUE (`config`) est lue —
+   * les secrets carte (`configEnc`) ne sont jamais consultés ici.
+   */
+  async activeTransferMethod(): Promise<TransferMethodView | null> {
+    const methods = await this.prisma.paymentMethod.findMany({
+      where: { isActive: true },
+      orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, name: true, type: true, isActive: true, config: true },
+    });
+    return pickTransferMethod(methods);
+  }
+
+  /**
+   * GATE SERVEUR — recharge du portefeuille par virement.
+   *
+   * MÊME RÈGLE que le checkout des commandes (chantier C) : sans coordonnées
+   * bancaires RÉELLES configurées par l'administration, le client ne peut pas
+   * virer — le dépôt est donc REFUSÉ (409) AVANT toute écriture (aucune
+   * ligne, aucun justificatif conservé). Un dépôt refusé n'ouvre aucun droit
+   * et ne crédite rien : il est simplement impossible à faire.
+   */
+  async assertTransferConfigured(): Promise<void> {
+    const method = await this.activeTransferMethod();
+    if (method) return;
+    throw new ConflictException({
+      message:
+        'La recharge par virement n’est pas encore configurée : les coordonnées ' +
+        'bancaires doivent être saisies par l’administrateur.',
+      code: 'BANK_TRANSFER_NOT_CONFIGURED',
+      capability: 'bankTransferTopup',
+    });
   }
 
   /**

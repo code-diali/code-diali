@@ -40,6 +40,10 @@ const TX_SELECT = {
   invoiceId: true,
   createdAt: true,
   processedAt: true,
+  // Référence de virement DÉCLARÉE PAR LE CLIENT (la sienne) : elle l'aide à
+  // retrouver son dépôt. La référence BANCAIRE de l'admin (`bankRef`) n'est
+  // JAMAIS renvoyée au client (elle reste interne à l'équipe).
+  clientBankRef: true,
 } satisfies Prisma.WalletTransactionSelect;
 
 /**
@@ -103,6 +107,31 @@ export class ClientWalletController {
     return { items, total, page, perPage };
   }
 
+  @Get('topup/bank-details')
+  @ApiOperation({
+    summary:
+      'Coordonnées bancaires de la recharge par virement (client — configuration admin)',
+  })
+  async topupBankDetails() {
+    // Source UNIQUE : le moyen de virement ACTIF dont les coordonnées sont
+    // RÉELLES (même règle que le checkout). Aucun secret : c'est la
+    // configuration PUBLIQUE déjà exposée par `GET /store/payment-methods`.
+    const [caps, method] = await Promise.all([
+      this.paymentSettings.capabilities(),
+      this.paymentSettings.activeTransferMethod(),
+    ]);
+    return {
+      enabled: caps.bankTransferTopupEnabled,
+      configured: !!method,
+      method,
+      reason: !caps.bankTransferTopupEnabled
+        ? 'La recharge par virement est momentanément désactivée.'
+        : method
+          ? null
+          : 'Les coordonnées bancaires ne sont pas encore configurées.',
+    };
+  }
+
   @Post('recharges')
   @UseInterceptors(
     FileInterceptor('proof', {
@@ -140,6 +169,10 @@ export class ClientWalletController {
     // AVANT toute écriture (fichier justificatif inclus) ; les recharges
     // PENDING déjà créées restent validables/rejetables par l'admin.
     await this.paymentSettings.assertEnabled('bankTransferTopup');
+    // MÊME RÈGLE que le checkout des commandes : sans coordonnées bancaires
+    // RÉELLES configurées par l'admin, le client ne peut pas virer — le dépôt
+    // est refusé AVANT toute écriture (aucune ligne, aucun fichier conservé).
+    await this.paymentSettings.assertTransferConfigured();
     const customer = await this.wallet.ensureOwnedCustomer(user);
     let proof: { fileName: string; path: string; mime: string } | null = null;
     let created: Awaited<ReturnType<WalletService['createRecharge']>>;
@@ -148,6 +181,8 @@ export class ClientWalletController {
       created = await this.wallet.createRecharge(customer.id, {
         amountCents: dto.amountCents,
         note: dto.note ?? null,
+        // Référence de virement déclarée par le client (rapprochement équipe).
+        clientBankRef: dto.clientBankRef ?? null,
         proof,
       });
     } catch (err) {

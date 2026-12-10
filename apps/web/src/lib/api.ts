@@ -2693,6 +2693,8 @@ export interface WalletTxItem {
   invoiceId: string | null;
   createdAt: string;
   processedAt: string | null;
+  /** Référence de virement DÉCLARÉE PAR LE CLIENT (la sienne). */
+  clientBankRef: string | null;
 }
 export interface WalletTxPage {
   items: WalletTxItem[];
@@ -2709,6 +2711,8 @@ export interface RechargeItem {
   reference: string;
   /** GO Q8 — rapprochement bancaire saisi à la validation (admin). */
   bankRef: string | null;
+  /** Référence de virement DÉCLARÉE PAR LE CLIENT (rapprochement équipe). */
+  clientBankRef: string | null;
   methodName: string | null;
   proofFileName: string | null;
   note: string | null;
@@ -2736,18 +2740,42 @@ export const listMyWalletTransactions = (t: string, page = 1, perPage = 20) =>
     t,
   ) as Promise<ApiResult<WalletTxPage>>;
 /**
+ * Coordonnées bancaires de la recharge par virement (client) — source UNIQUE :
+ * la configuration saisie par l'administration. `null` = lecture impossible
+ * (fail-closed : l'IHM ne propose alors aucun dépôt).
+ */
+export const getWalletTopupBankDetails = (t: string) =>
+  apiJson(
+    '/api/client/wallet/topup/bank-details',
+    t,
+  ) as Promise<ApiResult<TopupBankDetails>>;
+/**
+ * Coordonnées bancaires de la recharge par virement (client) — lues par le
+ * serveur, jamais inventées par l'IHM. `configured: false` = l'administration
+ * n'a pas encore saisi de coordonnées ⇒ le dépôt est impossible (fail-closed).
+ */
+export interface TopupBankDetails {
+  enabled: boolean;
+  configured: boolean;
+  method: { id: string; name: string; type: string; config: unknown } | null;
+  reason: string | null;
+}
+
+/**
  * Dépôt d'une recharge par virement (multipart : `amountCents`, `note?`,
- * justificatif `proof` PNG/JPEG/WebP/PDF ≤ 5 Mo OBLIGATOIRE). La ligne revient
- * `PENDING` : AUCUN crédit avant validation admin.
+ * `clientBankRef?`, justificatif `proof` PNG/JPEG/WebP/PDF ≤ 5 Mo OBLIGATOIRE).
+ * La ligne revient `PENDING` : AUCUN crédit avant validation admin.
  */
 export async function createWalletRecharge(
   token: string,
-  input: { amountCents: number; note?: string; proof: File },
+  input: { amountCents: number; note?: string; clientBankRef?: string; proof: File },
 ): Promise<ApiResult<RechargeItem>> {
   const doUpload = async (tok: string): Promise<ApiResult<RechargeItem>> => {
     const fd = new FormData();
     fd.append('amountCents', String(input.amountCents));
     if (input.note) fd.append('note', input.note);
+    // Référence de virement déclarée par le client (aide au rapprochement).
+    if (input.clientBankRef) fd.append('clientBankRef', input.clientBankRef);
     fd.append('proof', input.proof);
     const res = await fetch('/api/client/wallet/recharges', {
       method: 'POST',

@@ -55,6 +55,9 @@ describe('PaymentSettingsService (réglages des parcours de paiement)', () => {
       // §5b — ligne CARTE (null = aucune ligne, donc active par défaut).
       paymentMethod: {
         findFirst: jest.fn(async () => cardMethod ?? null),
+        // V1 M1 — lecture des moyens de virement (coordonnées affichées au
+        // client + gate serveur de la recharge par virement).
+        findMany: jest.fn(async (): Promise<Array<Record<string, unknown>>> => []),
       },
       // GO §5.1 — le PATCH et son audit partagent LA MÊME transaction.
       $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -278,6 +281,81 @@ describe('PaymentSettingsService (réglages des parcours de paiement)', () => {
       configEnc: null,
     });
     expect(view.state).toBe('operational');
+  });
+
+  // ── MOYEN DE VIREMENT AFFICHABLE + GATE « recharge par virement » ────────
+  // V1 M1 : sans coordonnées bancaires RÉELLES configurées par l'admin, le
+  // client ne peut pas virer — le dépôt est REFUSÉ (409) AVANT toute écriture
+  // (aucune ligne, aucun justificatif conservé, aucun crédit possible).
+  describe('activeTransferMethod / assertTransferConfigured', () => {
+    const vir = (over: Record<string, unknown> = {}) => ({
+      id: 'vir-1',
+      name: 'Virement bancaire',
+      type: PaymentMethodType.BANK_TRANSFER,
+      isActive: true,
+      config: { beneficiary: 'CODE DIALI', bankName: 'Banque', iban: 'FR00 0000' },
+      ...over,
+    });
+
+    it('activeTransferMethod : renvoie les coordonnées PUBLIQUES du virement configuré', async () => {
+      const { service, prisma } = makeService();
+      prisma.paymentMethod.findMany.mockResolvedValue([vir()]);
+      const view = await service.activeTransferMethod();
+      expect(view).not.toBeNull();
+      expect(view!.id).toBe('vir-1');
+      expect(view!.config).toEqual({
+        beneficiary: 'CODE DIALI',
+        bankName: 'Banque',
+        iban: 'FR00 0000',
+      });
+      // Lecture SANS secret (jamais `configEnc`).
+      expect(prisma.paymentMethod.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { isActive: true },
+          select: expect.objectContaining({ config: true }),
+        }),
+      );
+      const select = prisma.paymentMethod.findMany.mock.calls[0][0].select as Record<string, unknown>;
+      expect(select.configEnc).toBeUndefined();
+    });
+
+    it('activeTransferMethod : aucun virement exploitable → null', async () => {
+      const { service, prisma } = makeService();
+      prisma.paymentMethod.findMany.mockResolvedValue([
+        vir({ isActive: false }),
+        vir({ config: { configurationRequired: true } }),
+      ]);
+      await expect(service.activeTransferMethod()).resolves.toBeNull();
+    });
+
+    it('assertTransferConfigured : virement configuré → aucune erreur', async () => {
+      const { service, prisma } = makeService();
+      prisma.paymentMethod.findMany.mockResolvedValue([vir()]);
+      await expect(service.assertTransferConfigured()).resolves.toBeUndefined();
+    });
+
+    it('assertTransferConfigured : AUCUNE coordonnée bancaire → 409 BANK_TRANSFER_NOT_CONFIGURED', async () => {
+      const { service, prisma } = makeService();
+      prisma.paymentMethod.findMany.mockResolvedValue([
+        vir({ config: { configurationRequired: true } }),
+      ]);
+      const err = await service.assertTransferConfigured().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({
+        code: 'BANK_TRANSFER_NOT_CONFIGURED',
+        capability: 'bankTransferTopup',
+      });
+      expect(String((err as ConflictException).message)).toContain('coordonnées');
+    });
+
+    it('assertTransferConfigured : aucun moyen de virement du tout → 409', async () => {
+      const { service } = makeService();
+      const err = await service.assertTransferConfigured().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({
+        code: 'BANK_TRANSFER_NOT_CONFIGURED',
+      });
+    });
   });
 
   // ── disponibilité technique du traitement carte (GO §5 sans simulateur

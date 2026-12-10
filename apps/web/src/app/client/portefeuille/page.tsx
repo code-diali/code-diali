@@ -13,6 +13,7 @@ import {
   getMyWallet,
   getPaymentCapabilities,
   getSessionToken,
+  getWalletTopupBankDetails,
   listMyWalletTransactions,
   topupAttemptKey,
   WALLET_STATUS_LABEL,
@@ -20,9 +21,16 @@ import {
   WALLET_TYPE_LABEL,
   type Me,
   type PaymentCapabilities,
+  type RechargeItem,
+  type TopupBankDetails,
   type WalletBalance,
   type WalletTxPage,
 } from '@/lib/api';
+import {
+  topupBankLines,
+  topupClientRefError,
+  topupUnavailableMessage,
+} from '@/lib/transfer-config';
 import { AppShell } from '@/components/app-shell';
 import { CLIENT_NAV } from '@/config/nav';
 import { useToast } from '@/components/toast';
@@ -69,6 +77,14 @@ export default function ClientWalletPage() {
   const [note, setNote] = useState('');
   const [proof, setProof] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  // Référence de virement DÉCLARÉE PAR LE CLIENT (aide au rapprochement).
+  const [clientRef, setClientRef] = useState('');
+  // Coordonnées bancaires configurées par l'admin (fail-closed : null = lecture
+  // impossible ⇒ aucun dépôt proposé).
+  const [bankDetails, setBankDetails] = useState<TopupBankDetails | null>(null);
+  // Dernier dépôt : la référence de suivi reste AFFICHÉE (pas seulement un
+  // toast éphémère) — le client en a besoin pour son virement et son suivi.
+  const [lastRecharge, setLastRecharge] = useState<RechargeItem | null>(null);
 
   // GO Stripe - recharge par carte (mode test, page hébergée du prestataire).
   const [cardAmount, setCardAmount] = useState('');
@@ -118,6 +134,22 @@ export default function ClientWalletPage() {
     };
   }, []);
 
+  // Coordonnees bancaires de la recharge par virement (source serveur : la
+  // configuration saisie par l'admin). Fail-closed : tant que la lecture
+  // n'a pas abouti, aucun dépôt n'est proposé.
+  useEffect(() => {
+    let alive = true;
+    if (!token) return;
+    void getWalletTopupBankDetails(token).then((r) => {
+      if (!alive) return;
+      if (r.ok && r.data) setBankDetails(r.data);
+      else setBankDetails(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
   const changePage = (p: number) => {
     setPage(p);
     void loadAll(token, p);
@@ -136,6 +168,20 @@ export default function ClientWalletPage() {
       toast.warn('Le montant doit être compris entre 1 et 100 000 USD.');
       return;
     }
+    // Référence de virement déclarée par le client (même contrat que le
+    // serveur : 3 à 64 caractères après trim).
+    const refError = topupClientRefError(clientRef);
+    if (refError) {
+      toast.warn(refError);
+      return;
+    }
+    // Fail-closed : sans coordonnées bancaires lues côté serveur, aucun dépôt
+    // n'est proposé (le serveur refuserait de toute façon, avant toute écriture).
+    const unavailable = topupUnavailableMessage(bankDetails);
+    if (unavailable) {
+      toast.error(unavailable);
+      return;
+    }
     if (!proof) {
       toast.warn('Le justificatif du virement est requis (image ou PDF).');
       return;
@@ -152,6 +198,8 @@ export default function ClientWalletPage() {
     const r = await createWalletRecharge(token, {
       amountCents: cents,
       note: note.trim() || undefined,
+      // Référence de virement déclarée par le client (rapprochement équipe).
+      clientBankRef: clientRef.trim() || undefined,
       proof,
     });
     setBusy(false);
@@ -159,11 +207,15 @@ export default function ClientWalletPage() {
       toast.error(apiError(r, 'Dépôt impossible.'));
       return;
     }
+    // La référence de dépôt reste AFFICHÉE (pas seulement un toast éphémère) :
+    // le client en a besoin pour suivre son dossier et pour son virement.
+    setLastRecharge(r.data ?? null);
     toast.ok(
       `Dépôt enregistré (référence ${r.data?.reference ?? ''}) — en attente de validation.`,
     );
     setAmount('');
     setNote('');
+    setClientRef('');
     setProof(null);
     const input = document.getElementById('wallet-proof') as HTMLInputElement | null;
     if (input) input.value = '';
@@ -316,6 +368,18 @@ export default function ClientWalletPage() {
                 dépôts déjà déposés restent traités par notre équipe. Votre
                 solde et votre historique restent inchangés.
               </p>
+            ) : bankDetails === null ? (
+              // Fail-closed : sans lecture serveur des coordonnées bancaires,
+              // aucun dépôt n'est proposé (jamais d'IBAN inventé côté IHM).
+              <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                Vérification des coordonnées bancaires…
+              </p>
+            ) : !bankDetails.configured ? (
+              <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                {topupUnavailableMessage(bankDetails) ??
+                  'La recharge par virement n’est pas encore configurée.'}{' '}
+                Les dépôts déjà déposés restent traités par notre équipe.
+              </p>
             ) : (
               <form onSubmit={(e) => void submit(e)} className="row">
                 <Field label="Montant (USD)" required htmlFor="wallet-amount">
@@ -337,11 +401,23 @@ export default function ClientWalletPage() {
                     style={{ fontSize: 13 }}
                   />
                 </Field>
-                <Field label="Référence / note (optionnel)" htmlFor="wallet-note">
+                <Field
+                  label="Référence de votre virement (recommandée)"
+                  htmlFor="wallet-client-ref"
+                >
+                  <Input
+                    id="wallet-client-ref"
+                    value={clientRef}
+                    placeholder="Libellé porté sur votre virement…"
+                    onChange={(e) => setClientRef(e.target.value)}
+                    className="input-sm"
+                  />
+                </Field>
+                <Field label="Note (optionnel)" htmlFor="wallet-note">
                   <Input
                     id="wallet-note"
                     value={note}
-                    placeholder="N° du virement…"
+                    placeholder="Précision pour notre équipe…"
                     onChange={(e) => setNote(e.target.value)}
                     className="input-sm"
                   />
@@ -352,6 +428,63 @@ export default function ClientWalletPage() {
                   </Button>
                 </div>
               </form>
+            )}
+            {/* COORDONNÉES BANCAIRES ADMINISTRATIVES — la destination réelle du
+                virement, lue sur le serveur (jamais saisie en dur dans l'IHM,
+                jamais un IBAN inventé). */}
+            {topupBankLines(bankDetails).length > 0 && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: 10,
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  fontSize: 13,
+                }}
+              >
+                <b>Coordonnées bancaires pour votre virement</b>
+                {topupBankLines(bankDetails).map((l) => (
+                  <div key={l} className="mono" style={{ fontSize: 12.5 }}>
+                    {l}
+                  </div>
+                ))}
+                <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                  Indiquez la référence de votre virement ci-dessus : elle nous
+                  permet de rapprocher votre dépôt sans attendre.
+                </div>
+              </div>
+            )}
+            {/* RÉFÉRENCE DE DÉPÔT — conservée à l'écran après le dépôt (elle
+                disparaîtrait avec un simple toast). */}
+            {lastRecharge && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: 10,
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  fontSize: 13,
+                }}
+              >
+                <b>Dépôt enregistré — en attente de validation</b>
+                <div className="mono" style={{ fontSize: 12.5 }}>
+                  Référence de dépôt : {lastRecharge.reference}
+                </div>
+                {lastRecharge.clientBankRef && (
+                  <div className="mono" style={{ fontSize: 12.5 }}>
+                    Référence de votre virement : {lastRecharge.clientBankRef}
+                  </div>
+                )}
+                <div style={{ fontSize: 12.5 }}>
+                  Montant : {formatCents(lastRecharge.amountCents)}{' '}
+                  {lastRecharge.currency}
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                  Aucun montant n’est crédité tant que notre équipe n’a pas
+                  constaté votre virement. Le délai de traitement dépend de votre
+                  banque.
+                </div>
+              </div>
             )}
             <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
               Le dépôt n'augmente pas immédiatement le solde : il reste « en

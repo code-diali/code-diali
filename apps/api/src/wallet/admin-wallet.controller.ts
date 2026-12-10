@@ -36,6 +36,8 @@ const RECHARGE_SELECT = {
   status: true,
   reference: true,
   bankRef: true,
+  // Référence de virement DÉCLARÉE PAR LE CLIENT (aide au rapprochement).
+  clientBankRef: true,
   methodName: true,
   proofFileName: true,
   note: true,
@@ -80,6 +82,9 @@ export class AdminWalletController {
     if (q) {
       where.OR = [
         { reference: { contains: q, mode: 'insensitive' } },
+        // Référence déclarée par le client : elle identifie le virement dans
+        // l'espace client et sert au rapprochement avec le relevé bancaire.
+        { clientBankRef: { contains: q, mode: 'insensitive' } },
         { note: { contains: q, mode: 'insensitive' } },
         { customer: { email: { contains: q, mode: 'insensitive' } } },
       ];

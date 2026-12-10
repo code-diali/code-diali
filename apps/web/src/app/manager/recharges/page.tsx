@@ -289,6 +289,11 @@ export default function ManagerRechargesPage() {
                         )}
                       </td>
                       <td className="muted">
+                        {row.clientBankRef && (
+                          <div className="mono" style={{ fontSize: 12 }}>
+                            réf. client {row.clientBankRef}
+                          </div>
+                        )}
                         {row.note ?? '—'}
                         {row.processedAt && (
                           <div style={{ fontSize: 12 }}>

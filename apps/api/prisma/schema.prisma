@@ -1479,6 +1479,12 @@ model WalletTransaction {
   // de la constatation des fonds (validate). Unicité = un même encaissement ne
   // peut financer qu'UN crédit (null tant que le dépôt n'est pas constaté).
   bankRef         String?             @unique
+  // Référence de virement DÉCLARÉE PAR LE CLIENT (le libellé qu'il a porté sur
+  // son virement) — sert au RAPPROCHEMENT par l'équipe (elle apparaît dans la
+  // liste admin). Distincte de `bankRef` (référence de l'ENCAISSEMENT constaté
+  // par l'admin à la validation) et sans effet sur le solde : un dépôt reste
+  // PENDING tant qu'il n'est pas validé.
+  clientBankRef   String?
   idempotencyKey  String              @unique
   orderId         String?
   invoiceId       String?

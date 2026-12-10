@@ -29,7 +29,12 @@ describe('ClientWalletController — Q8 (preuve référencée jamais supprimée)
     removeProof: jest.Mock;
   };
   let audit: { record: jest.Mock };
-  let paymentSettings: { assertEnabled: jest.Mock };
+  let paymentSettings: {
+    assertEnabled: jest.Mock;
+    assertTransferConfigured: jest.Mock;
+    capabilities: jest.Mock;
+    activeTransferMethod: jest.Mock;
+  };
   let controller: ClientWalletController;
 
   beforeEach(() => {
@@ -47,7 +52,26 @@ describe('ClientWalletController — Q8 (preuve référencée jamais supprimée)
       removeProof: jest.fn(),
     };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
-    paymentSettings = { assertEnabled: jest.fn().mockResolvedValue(undefined) };
+    paymentSettings = {
+      assertEnabled: jest.fn().mockResolvedValue(undefined),
+      assertTransferConfigured: jest.fn().mockResolvedValue(undefined),
+      capabilities: jest.fn().mockResolvedValue({
+        walletPaymentEnabled: true,
+        cardOrderPaymentEnabled: false,
+        cardTopupEnabled: true,
+        bankTransferTopupEnabled: true,
+      }),
+      activeTransferMethod: jest.fn().mockResolvedValue({
+        id: 'vir-1',
+        name: 'Virement bancaire',
+        type: 'BANK_TRANSFER',
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque',
+          iban: 'FR00 0000 0000',
+        },
+      }),
+    };
     controller = new ClientWalletController(
       wallet as never,
       {} as never,
@@ -114,5 +138,59 @@ describe('ClientWalletController — Q8 (preuve référencée jamais supprimée)
     expect(out.reference).toBe('RCH-ABCDEF0123');
     expect(paymentSettings.assertEnabled).toHaveBeenCalledWith('bankTransferTopup');
     expect(wallet.createRecharge).toHaveBeenCalledTimes(1);
+  });
+
+  // ── V1 M1 : coordonnées bancaires réelles + référence client ──────────────
+  it('coordonnées bancaires NON configurées → 409 BANK_TRANSFER_NOT_CONFIGURED AVANT toute écriture', async () => {
+    paymentSettings.assertTransferConfigured.mockRejectedValue(
+      new ConflictException({
+        message:
+          'La recharge par virement n’est pas encore configurée : les coordonnées bancaires doivent être saisies par l’administrateur.',
+        code: 'BANK_TRANSFER_NOT_CONFIGURED',
+        capability: 'bankTransferTopup',
+      }),
+    );
+
+    await expect(
+      controller.createRecharge(user, dto as never, file as never),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(paymentSettings.assertTransferConfigured).toHaveBeenCalledTimes(1);
+    // AUCUNE écriture : ni justificatif sur disque, ni ligne, ni audit, ni solde.
+    expect(wallet.persistProof).not.toHaveBeenCalled();
+    expect(wallet.ensureOwnedCustomer).not.toHaveBeenCalled();
+    expect(wallet.createRecharge).not.toHaveBeenCalled();
+    expect(wallet.removeProof).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('la référence DÉCLARÉE PAR LE CLIENT est transmise au service (aucun crédit pour autant)', async () => {
+    await controller.createRecharge(
+      user,
+      { ...dto, clientBankRef: 'VIR-CLIENT-01' } as never,
+      file as never,
+    );
+    expect(wallet.createRecharge).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({
+        amountCents: 2500,
+        clientBankRef: 'VIR-CLIENT-01',
+      }),
+    );
+    // Le dépôt reste PENDING : la référence client n'accorde AUCUN crédit.
+    expect(wallet.createRecharge.mock.calls[0][1].proof).not.toBeNull();
+  });
+
+  it('GET topup/bank-details → coordonnées ADMIN exposées au client (fail-closed si non configuré)', async () => {
+    const ok = await controller.topupBankDetails();
+    expect(ok.enabled).toBe(true);
+    expect(ok.configured).toBe(true);
+    expect(ok.method?.id).toBe('vir-1');
+    expect(ok.reason).toBeNull();
+
+    paymentSettings.activeTransferMethod.mockResolvedValue(null);
+    const ko = await controller.topupBankDetails();
+    expect(ko.configured).toBe(false);
+    expect(ko.method).toBeNull();
+    expect(ko.reason).toContain('coordonnées bancaires');
   });
 });
