@@ -246,7 +246,20 @@ describe('Confirmation de paiement (e2e, P2)', () => {
     });
     cardId = card.id;
     const vir = await prisma.paymentMethod.create({
-      data: { name: `VIR-${stamp}`, type: PaymentMethodType.BANK_TRANSFER, isActive: true },
+      data: {
+        name: `VIR-${stamp}`,
+        type: PaymentMethodType.BANK_TRANSFER,
+        isActive: true,
+        // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+        // le gate serveur refuse un virement sans coordonnées bancaires (il
+        // n'est pas proposé au client) ; le fixture doit refléter un moyen
+        // PROPOSÉ, sinon le checkout échouerait pour une raison hors sujet.
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: 'FR00 0000 0000 0000 0000 0000 000',
+        },
+      },
     });
     virId = vir.id;
 
@@ -377,13 +390,26 @@ describe('Confirmation de paiement (e2e, P2)', () => {
   // A — Moyens de paiement publics (CARTe honnête)
   // ═══════════════════════════════════════════════════════════════════════
   describe('A — moyens de paiement publics', () => {
-    it('A1 — sans simulateur : la CARTe est MASQUÉE, le virement visible', async () => {
+    it('A1 — sans simulateur : la carte est visible EN ATTENTE (non sélectionnable), le virement proposé', async () => {
       const res = await request(app.getHttpServer())
         .get(`/${GlobalPrefix}/store/payment-methods`)
         .expect(200);
-      const types = (res.body as { type: string }[]).map((m) => m.type);
-      expect(types).not.toContain(PaymentMethodType.CARD);
-      expect(types).toContain(PaymentMethodType.BANK_TRANSFER);
+      const methods = res.body as {
+        type: string;
+        pending?: boolean;
+        config?: unknown;
+      }[];
+      const card = methods.find((m) => m.type === PaymentMethodType.CARD);
+      const vir = methods.find((m) => m.type === PaymentMethodType.BANK_TRANSFER);
+      // CHANTIER C — la carte reste VISIBLE mais « en attente de configuration » :
+      // elle n'est pas un moyen de règlement opérationnel (aucune configuration
+      // ni secret exposé) et elle ne bloque jamais le virement ni le solde.
+      expect(card).toBeTruthy();
+      expect(card!.pending).toBe(true);
+      expect(card!.config).toBeNull();
+      // Le virement, lui, est PROPOSÉ (coordonnées saisies dans le fixture).
+      expect(vir).toBeTruthy();
+      expect(vir!.pending).toBe(false);
       // Jamais de secrets : configEnc absent de la vue publique.
       expect(JSON.stringify(res.body)).not.toContain('configEnc');
     });
@@ -399,14 +425,16 @@ describe('Confirmation de paiement (e2e, P2)', () => {
       expect(await prisma.order.count({ where: { customerEmail: email } })).toBe(0);
     });
 
-    it('A3 — simulateur activé : la CARTe réapparaît dans la liste publique', async () => {
+    it('A3 — simulateur activé : la carte devient PROPOSABLE (pending: false)', async () => {
       process.env.PAYMENT_SIMULATOR_ENABLED = 'true';
       try {
         const res = await request(app.getHttpServer())
           .get(`/${GlobalPrefix}/store/payment-methods`)
           .expect(200);
-        const types = (res.body as { type: string }[]).map((m) => m.type);
-        expect(types).toContain(PaymentMethodType.CARD);
+        const methods = res.body as { type: string; pending?: boolean }[];
+        const card = methods.find((m) => m.type === PaymentMethodType.CARD);
+        expect(card).toBeTruthy();
+        expect(card!.pending).toBe(false);
       } finally {
         delete process.env.PAYMENT_SIMULATOR_ENABLED;
       }

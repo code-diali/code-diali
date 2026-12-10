@@ -344,6 +344,13 @@ describe('Remboursements et avoirs (e2e, GO Q9)', () => {
           name: `Q9-VIR-${stamp}`,
           type: PaymentMethodType.BANK_TRANSFER,
           isActive: true,
+          // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+          // le gate serveur refuse un virement sans coordonnées bancaires.
+          config: {
+            beneficiary: 'CODE DIALI',
+            bankName: 'Banque de test',
+            iban: 'FR00 0000 0000 0000 0000 0000 000',
+          },
         },
       })
     ).id;

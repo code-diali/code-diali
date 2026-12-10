@@ -279,7 +279,15 @@ describe('CheckoutService — checkoutGuest avec domaine personnalisé (persista
       feeType: 'NONE',
       feePercent: null,
       feeFixedCents: null,
-      config: null,
+      // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+      // le gate serveur refuse un virement sans coordonnées (il n'est pas
+      // proposé au client) ; ce test porte sur la PERSISTANCE du domaine, il
+      // doit donc passer par un moyen proposé.
+      config: {
+        beneficiary: 'CODE DIALI',
+        bankName: 'Banque de test',
+        iban: 'FR00 0000 0000 0000 0000 0000 000',
+      },
     });
     prisma.product.findUnique.mockResolvedValue(CATALOG);
     prisma.user.findUnique.mockResolvedValue(null);

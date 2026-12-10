@@ -161,7 +161,20 @@ describe('Cohérence tarifaire & taux de taxe (e2e, P5)', () => {
     userToken = await login(userEmail);
 
     const vir = await prisma.paymentMethod.create({
-      data: { name: `VIR-P5-${stamp}`, type: PaymentMethodType.BANK_TRANSFER, isActive: true },
+      data: {
+        name: `VIR-P5-${stamp}`,
+        type: PaymentMethodType.BANK_TRANSFER,
+        isActive: true,
+        // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+        // le gate serveur refuse un virement sans coordonnées bancaires (il
+        // n'est pas proposé au client) ; le fixture doit refléter un moyen
+        // PROPOSÉ, sinon le checkout échouerait pour une raison hors sujet.
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: 'FR00 0000 0000 0000 0000 0000 000',
+        },
+      },
     });
     virId = vir.id;
 
@@ -175,6 +188,13 @@ describe('Cohérence tarifaire & taux de taxe (e2e, P5)', () => {
         isActive: true,
         feeType: FeeType.PERCENT,
         feePercent: 2.5,
+        // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+        // le gate serveur refuse un virement sans coordonnées bancaires.
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: 'FR00 0000 0000 0000 0000 0000 000',
+        },
       },
     });
     feeMethodId = feeM.id;

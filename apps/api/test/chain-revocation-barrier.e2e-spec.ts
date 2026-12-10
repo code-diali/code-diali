@@ -439,7 +439,20 @@ describe('R1 — barrière chaîne création/révocation (e2e PG déterministe)'
     monthlySlug = monthly.slug!;
     monthlyName = monthly.name ?? `r1-monthly-${stamp}`;
     const vir = await prisma.paymentMethod.create({
-      data: { name: `VIR-R1-${stamp}`, type: PaymentMethodType.BANK_TRANSFER, isActive: true },
+      data: {
+        name: `VIR-R1-${stamp}`,
+        type: PaymentMethodType.BANK_TRANSFER,
+        isActive: true,
+        // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+        // le gate serveur refuse un virement sans coordonnées bancaires (il
+        // n'est pas proposé au client) ; le fixture doit refléter un moyen
+        // PROPOSÉ, sinon le checkout échouerait pour une raison hors sujet.
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: 'FR00 0000 0000 0000 0000 0000 000',
+        },
+      },
     });
     virId = vir.id;
 

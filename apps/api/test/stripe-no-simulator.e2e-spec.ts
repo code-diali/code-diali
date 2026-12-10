@@ -133,9 +133,31 @@ describe('C5.7 — checkout carte SANS simulateur (connecteur Stripe test factic
     return { status: res.status, body: res.body as Record<string, unknown> };
   }
 
-  const publicTypes = async (): Promise<string[]> => {
+  type PublicMethod = {
+    type: string;
+    pending?: boolean;
+    pendingReason?: string | null;
+    config?: unknown;
+  };
+  const publicMethods = async (): Promise<PublicMethod[]> => {
     const res = await api().get(`/${GlobalPrefix}/store/payment-methods`).expect(200);
-    return (res.body as { type: string }[]).map((m) => m.type);
+    return res.body as PublicMethod[];
+  };
+  const publicTypes = async (): Promise<string[]> =>
+    (await publicMethods()).map((m) => m.type);
+  /**
+   * CHANTIER C — sans prestataire résolvable, la carte reste VISIBLE mais
+   * « en attente de configuration » : elle n'est plus simplement masquée,
+   * elle est explicitement NON sélectionnable (elle ne bloque jamais le
+   * virement ni le solde).
+   */
+  const expectCardPending = async (): Promise<void> => {
+    const methods = await publicMethods();
+    const card = methods.find((m) => m.type === PaymentMethodType.CARD);
+    expect(card).toBeTruthy();
+    expect(card?.pending).toBe(true);
+    expect(card?.config).toBeNull();
+    expect(typeof card?.pendingReason).toBe('string');
   };
 
   const saveStripe = (body: Record<string, unknown>) =>
@@ -334,12 +356,11 @@ describe('C5.7 — checkout carte SANS simulateur (connecteur Stripe test factic
   });
 
   // ═════ S1 — aucun prestataire (simulateur OFF) ════════════════════════
-  it('S1 — sans prestataire : carte MASQUÉE et checkout 400 honnête (aucun repli)', async () => {
+  it('S1 — sans prestataire : carte EN ATTENTE (visible, non sélectionnable) et checkout 400 honnête (aucun repli)', async () => {
     expect(isPaymentSimulatorEnabled()).toBe(false);
     expect(await prisma.paymentProviderSetting.findUnique({ where: { code: 'stripe' } })).toBeNull();
 
-    const types = await publicTypes();
-    expect(types).not.toContain(PaymentMethodType.CARD);
+    await expectCardPending();
 
     const before = await prisma.order.count();
     const res = await checkoutWithCard();
@@ -349,7 +370,7 @@ describe('C5.7 — checkout carte SANS simulateur (connecteur Stripe test factic
   });
 
   // ═════ S2 — configuration enregistrée mais NON vérifiée (GO §3) ═══════
-  it('S2 — Stripe configuré mais identité NON vérifiée : carte MASQUÉE, checkout 400 (§3)', async () => {
+  it('S2 — Stripe configuré mais identité NON vérifiée : carte EN ATTENTE, checkout 400 (§3)', async () => {
     const saved = await saveStripe({
       displayName: 'Stripe factice C5.7',
       isActive: true,
@@ -360,9 +381,9 @@ describe('C5.7 — checkout carte SANS simulateur (connecteur Stripe test factic
     expect(saved.body).toMatchObject({ hasSecretKey: true, isActive: true, environment: 'test' });
     expect(saved.body.lastCheckAccount).toBeNull();
 
-    // Déclaré ≠ vérifié : le client ne voit pas un moyen qui refuserait.
-    const types = await publicTypes();
-    expect(types).not.toContain(PaymentMethodType.CARD);
+    // Déclaré ≠ vérifié : la carte reste visible mais « en attente » (elle
+    // n'est jamais proposée comme un moyen de règlement opérationnel).
+    await expectCardPending();
 
     const before = await prisma.order.count();
     const res = await checkoutWithCard();
@@ -441,14 +462,13 @@ describe('C5.7 — checkout carte SANS simulateur (connecteur Stripe test factic
   });
 
   // ═════ S6 — désactivation : refus net, aucun repli automatique ════════
-  it('S6 — prestataire désactivé (sans simulateur) : carte MASQUÉE + checkout 400, aucun repli', async () => {
+  it('S6 — prestataire désactivé (sans simulateur) : carte EN ATTENTE + checkout 400, aucun repli', async () => {
     await saveStripe({
       displayName: 'Stripe factice C5.7',
       isActive: false,
     }).expect(200);
 
-    const types = await publicTypes();
-    expect(types).not.toContain(PaymentMethodType.CARD);
+    await expectCardPending();
 
     const before = await prisma.order.count();
     const res = await checkoutWithCard();

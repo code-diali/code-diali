@@ -259,7 +259,20 @@ describe('Abonnements récurrents (e2e, P8)', () => {
     onetimeSlug = onetime.slug!;
 
     const vir = await prisma.paymentMethod.create({
-      data: { name: `VIR-P8-${stamp}`, type: PaymentMethodType.BANK_TRANSFER, isActive: true },
+      data: {
+        name: `VIR-P8-${stamp}`,
+        type: PaymentMethodType.BANK_TRANSFER,
+        isActive: true,
+        // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+        // le gate serveur refuse un virement sans coordonnées bancaires (il
+        // n'est pas proposé au client) ; le fixture doit refléter un moyen
+        // PROPOSÉ, sinon le checkout échouerait pour une raison hors sujet.
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: 'FR00 0000 0000 0000 0000 0000 000',
+        },
+      },
     });
     virId = vir.id;
 

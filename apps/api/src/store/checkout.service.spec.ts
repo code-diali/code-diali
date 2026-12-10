@@ -138,7 +138,16 @@ describe('CheckoutService — contrat de provisionnabilité (intégration C3 ON/
       feeType: 'NONE',
       feePercent: null,
       feeFixedCents: null,
-      config: null,
+      // CHANTIER C — un virement RÉELLEMENT utilisable (coordonnées saisies) :
+      // le gate serveur refuse désormais un virement SANS coordonnées (il n'est
+      // pas proposé au client), donc le contrat de provisionnabilité testé ici
+      // doit être atteint avec un moyen PROPOSÉ. Le refus du virement non
+      // configuré est couvert par le test dédié à la fin de ce bloc.
+      config: {
+        beneficiary: 'CODE DIALI',
+        bankName: 'Banque de test',
+        iban: 'FR00 0000 0000 0000 0000 0000 000',
+      },
     });
     mockPrisma.billingSetting.findFirst.mockResolvedValue({ currency: 'USD' });
     mockPrisma.order.findMany.mockResolvedValue([]);
@@ -352,6 +361,34 @@ describe('CheckoutService — contrat de provisionnabilité (intégration C3 ON/
 
     await expect(service.checkoutGuest(dto(), '1.2.3.4')).rejects.toThrow('TX-SENTINELLE');
     expect(mockPrisma.$transaction).toHaveBeenCalled();
+  });
+
+  // CHANTIER C — un virement bancaire SANS coordonnées saisies n'est PAS
+  // proposé au client (liste publique des moyens) : le gate serveur refuse
+  // donc la commande AVANT toute écriture (aucune commande, aucun paiement,
+  // aucun moyen de règlement ouvert).
+  it('CHANTIER C — virement SANS coordonnées bancaires ⇒ 400, aucune écriture', async () => {
+    mockPrisma.paymentMethod.findFirst.mockResolvedValue({
+      id: 'pm-virement',
+      name: 'Virement bancaire',
+      type: 'BANK_TRANSFER',
+      feeType: 'NONE',
+      feePercent: null,
+      feeFixedCents: null,
+      config: null,
+    });
+    mockProducts.findPublicBySlug.mockResolvedValue(produit('pack-1'));
+    mockPrisma.product.findUnique.mockResolvedValue(
+      catalogue({ packId: 'pack-1', pack: packComplet }),
+    );
+
+    const error = await service.checkoutGuest(dto(), '1.2.3.4').then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect((error as BadRequestException).getStatus()).toBe(400);
+    aucuneEcriture();
   });
 });
 

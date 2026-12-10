@@ -311,7 +311,20 @@ describe('Store checkout multi-domaines (e2e, Phase 4)', () => {
     const pm = await prisma.paymentMethod.create({
       // BANK_TRANSFER : la méthode CARTe est refusée au checkout sans simulateur
       // de paiement activé (règle P2) — voir store-payment-confirmation e2e.
-      data: { name: `VIR-${stamp}`, type: PaymentMethodType.BANK_TRANSFER, isActive: true },
+      data: {
+        name: `VIR-${stamp}`,
+        type: PaymentMethodType.BANK_TRANSFER,
+        isActive: true,
+        // CHANTIER C — virement RÉELLEMENT utilisable (coordonnées saisies) :
+        // le gate serveur refuse un virement sans coordonnées bancaires (il
+        // n'est pas proposé au client) ; le fixture doit refléter un moyen
+        // PROPOSÉ, sinon le checkout échouerait pour une raison hors sujet.
+        config: {
+          beneficiary: 'CODE DIALI',
+          bankName: 'Banque de test',
+          iban: 'FR00 0000 0000 0000 0000 0000 000',
+        },
+      },
     });
     pmId = pm.id;
 
