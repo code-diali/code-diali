@@ -365,6 +365,14 @@ export interface PublicPaymentMethod {
   feeType?: string;
   feePercent?: number | null;
   feeFixedCents?: number | null;
+  /**
+   * CHANTIER C — true = moyen VISIBLE mais NON sélectionnable (« en attente
+   * de configuration ») : il ne bloque jamais les autres moyens (virement,
+   * solde) et ne peut pas être choisi par le client.
+   */
+  pending?: boolean;
+  /** Raison PUBLIQUE de l'attente (jamais de secret). */
+  pendingReason?: string | null;
 }
 
 export async function listPaymentMethods(): Promise<ApiResult> {
@@ -472,6 +480,8 @@ export interface OrderListItem {
   customerName?: string;
   customerEmail?: string;
   paymentMethodName?: string | null;
+  /** CHANTIER C — moyen de paiement choisi (type public : virement, carte…). */
+  paymentMethod?: { id: string; name: string; type: string } | null;
   product?: { slug: string | null } | null;
   invoice?: { id: string; number: string; status: string } | null;
 }
@@ -2796,6 +2806,173 @@ export async function fetchRechargeProofBlob(
   const doGet = async (tok: string): Promise<{ ok: boolean; blob: Blob | null }> => {
     const res = await fetch(
       `/api/store/admin/wallet/recharges/${encodeURIComponent(id)}/proof`,
+      { headers: { Authorization: `Bearer ${tok}` } },
+    );
+    if (!res.ok) return { ok: false, blob: null };
+    return { ok: true, blob: await res.blob() };
+  };
+  const first = await doGet(token);
+  if (first.ok) return first;
+  const fresh = await getAccessToken();
+  if (fresh && fresh !== token) return doGet(fresh);
+  return first;
+}
+
+// ═══ ChANTIER C — règlement d'une commande par VIREMENT BANCAIRE ═══════════
+/**
+ * Demande de virement (commande) — vue publique : jamais de chemin disque,
+ * jamais de secret ; le justificatif n'est téléchargé que par l'équipe.
+ */
+export interface OrderTransferRequest {
+  id: string;
+  orderId: string;
+  reference: string;
+  amountCents: number;
+  currency: string;
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+  proofFileName: string | null;
+  bankRef: string | null;
+  adminActorEmail: string | null;
+  decidedAt: string | null;
+  comment: string | null;
+  createdAt: string;
+}
+/** File des demandes en attente (équipe) : demande + client + commande. */
+export interface AdminOrderTransferItem extends OrderTransferRequest {
+  customer: { id: string; email: string; name: string };
+  order: {
+    id: string;
+    productName: string;
+    status: string;
+    amountTtcCents: number;
+    currency: string;
+  };
+}
+export interface OrderTransferPage {
+  items: AdminOrderTransferItem[];
+  total: number;
+  page: number;
+  perPage: number;
+}
+/** Libellé FR du statut d'une demande de virement. */
+export const TRANSFER_STATUS_LABEL: Record<string, string> = {
+  PENDING: 'En attente de vérification',
+  ACCEPTED: 'Virement confirmé',
+  REJECTED: 'Virement refusé',
+};
+/** Tonalité badge par statut de demande de virement. */
+export const TRANSFER_STATUS_TONE: Record<
+  string,
+  'green' | 'amber' | 'red' | 'neutral'
+> = {
+  PENDING: 'amber',
+  ACCEPTED: 'green',
+  REJECTED: 'red',
+};
+
+/** CLIENT — historique des déclarations de virement de MA commande. */
+export const listMyOrderTransfers = (t: string, orderId: string) =>
+  apiJson(
+    `/api/client/orders/${encodeURIComponent(orderId)}/transfer-requests`,
+    t,
+  ) as Promise<ApiResult<OrderTransferRequest[]>>;
+
+/**
+ * CLIENT — déclaration de mon virement (multipart : `reference` +
+ * justificatif `proof` facultatif). La demande revient `PENDING` : AUCUN
+ * droit n'est ouvert tant que l'équipe n'a pas confirmé l'encaissement.
+ */
+export async function declareOrderTransfer(
+  token: string,
+  orderId: string,
+  input: { reference: string; proof?: File | null },
+): Promise<ApiResult<OrderTransferRequest>> {
+  const doUpload = async (tok: string): Promise<ApiResult<OrderTransferRequest>> => {
+    const fd = new FormData();
+    fd.append('reference', input.reference);
+    if (input.proof) fd.append('proof', input.proof);
+    const res = await fetch(
+      `/api/client/orders/${encodeURIComponent(orderId)}/transfer-requests`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tok}` },
+        body: fd,
+      },
+    );
+    let data: OrderTransferRequest | null = null;
+    try {
+      data = (await res.json()) as OrderTransferRequest;
+    } catch {
+      /* non-JSON body */
+    }
+    return { ok: res.ok, status: res.status, data };
+  };
+  const first = await doUpload(token);
+  if (first.status !== 401) return first;
+  const fresh = await getAccessToken();
+  if (fresh && fresh !== token) return doUpload(fresh);
+  return first;
+}
+
+/** ÉQUIPE — demandes de virement EN ATTENTE (les plus anciennes d'abord). */
+export const listAdminOrderTransfers = (
+  t: string,
+  query: { page?: number; perPage?: number } = {},
+) => {
+  const qs = new URLSearchParams();
+  if (query.page) qs.set('page', String(query.page));
+  if (query.perPage) qs.set('perPage', String(query.perPage));
+  const suffix = qs.toString();
+  return apiJson(
+    `/api/store/admin/order-transfer-requests${suffix ? `?${suffix}` : ''}`,
+    t,
+  ) as Promise<ApiResult<OrderTransferPage>>;
+};
+
+/**
+ * ÉQUIPE — ACCEPTATION : la référence de rapprochement bancaire constatée est
+ * OBLIGATOIRE (unicité garantie côté serveur : un encaissement ne finance
+ * qu'une seule demande). La commande est confirmée payée dans la MÊME
+ * transaction — idempotent : une double validation n'ouvre jamais deux fois
+ * les droits.
+ */
+export const acceptAdminOrderTransfer = (
+  t: string,
+  id: string,
+  body: { bankRef: string; comment?: string },
+) =>
+  apiJson(`/api/store/admin/order-transfer-requests/${encodeURIComponent(id)}/accept`, t, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }) as Promise<
+    ApiResult<{
+      id: string;
+      orderId: string;
+      status: string;
+      bankRef: string;
+      orderStatus: string;
+      alreadyConfirmed: boolean;
+    }>
+  >;
+
+/** ÉQUIPE — REFUS : aucun droit ouvert, la commande reste payable. */
+export const rejectAdminOrderTransfer = (t: string, id: string, comment?: string) =>
+  apiJson(`/api/store/admin/order-transfer-requests/${encodeURIComponent(id)}/reject`, t, {
+    method: 'POST',
+    body: JSON.stringify({ comment }),
+  }) as Promise<ApiResult<{ id: string; status: string }>>;
+
+/**
+ * Justificatif d'une demande (ADMIN, flux binaire) — réessaie une fois après
+ * rotation du jeton (401). Le blob s'ouvre dans un onglet (inline).
+ */
+export async function fetchOrderTransferProofBlob(
+  token: string,
+  id: string,
+): Promise<{ ok: boolean; blob: Blob | null }> {
+  const doGet = async (tok: string): Promise<{ ok: boolean; blob: Blob | null }> => {
+    const res = await fetch(
+      `/api/store/admin/order-transfer-requests/${encodeURIComponent(id)}/proof`,
       { headers: { Authorization: `Bearer ${tok}` } },
     );
     if (!res.ok) return { ok: false, blob: null };

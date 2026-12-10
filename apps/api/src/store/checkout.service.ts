@@ -36,6 +36,11 @@ import { validateRepoUrl } from '../config/product-module-params';
 import { assertNoBlockingCardPayment } from '../payments/blocking-payment.guard';
 import { regexFromRejectPattern } from './subdomain.util';
 import { PaymentSettingsService } from './payment-settings.service';
+import {
+  hasTransferCoordinates,
+  isTransferMethodType,
+  isUsablePaymentMethod,
+} from './payment-method-availability';
 import { clientAreaUrl, loginUrl } from './web-links';
 import { addBillingCycle } from './billing-cycle';
 import { claimInvoiceSequence } from './invoice-sequence';
@@ -352,6 +357,18 @@ export class CheckoutService {
       if (!method) {
         throw new BadRequestException('Ce moyen de paiement n’est pas disponible.');
       }
+      // CHANTIER C — même règle que la liste publique : un moyen activé mais
+      // INUTILISABLE (virement sans coordonnées bancaires) est refusé ICI
+      // aussi. Sans ce gate, un client pourrait commander via un moyen qui ne
+      // lui est pas proposé (appel direct) et ne pourrait jamais régler.
+      const transferUsable = !isTransferMethodType(method.type)
+        ? true
+        : hasTransferCoordinates(method.config);
+      if (!transferUsable) {
+        throw new BadRequestException(
+          'Ce moyen de paiement n’est pas encore configuré. Choisissez un autre moyen de paiement.',
+        );
+      }
       // 2b. Carte : refus HONNÊTE tant qu'aucun traitement carte n'est
       //     OPÉRATIONNEL — GO §5 : un connecteur Stripe test correctement
       //     configuré (identité VÉRIFIÉE, §3) fonctionne SANS simulateur, et le
@@ -386,11 +403,25 @@ export class CheckoutService {
     //     message UNIFIÉ si aucun moyen n'est disponible du tout (tous
     //     inactifs + solde désactivé), sinon « choisissez un moyen ».
     if (!dto.payWithWallet && !method && amountTtcCents > 0) {
-      const [activeCount, caps] = await Promise.all([
-        this.prisma.paymentMethod.count({ where: { isActive: true } }),
+      // CHANTIER C — le décompte porte sur les moyens RÉELLEMENT UTILISABLES
+      // (virement avec coordonnées saisies, carte avec prestataire), pas
+      // seulement sur les lignes `isActive`. Sans cela, un moyen activé mais
+      // non configuré faisait croire qu'un moyen de paiement existait, et le
+      // message « aucun moyen disponible » n'était jamais affiché.
+      const [activeMethods, caps] = await Promise.all([
+        this.prisma.paymentMethod.findMany({
+          where: { isActive: true },
+          select: { type: true, isActive: true, config: true },
+        }),
         this.paymentSettings.capabilities(),
       ]);
-      if (activeCount === 0 && !caps.walletPaymentEnabled) {
+      const usableCount = activeMethods.filter((m) =>
+        isUsablePaymentMethod(
+          { type: m.type, isActive: m.isActive, config: m.config },
+          caps.cardOrderPaymentEnabled,
+        ),
+      ).length;
+      if (usableCount === 0 && !caps.walletPaymentEnabled) {
         throw new BadRequestException(
           'Aucun moyen de paiement n’est actuellement disponible. ' +
             'Nous vous invitons à réessayer plus tard.',

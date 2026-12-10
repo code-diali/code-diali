@@ -74,7 +74,7 @@ const TOGGLES: {
 
 const STATE_LABEL: Record<string, string> = {
   operational: 'Opérationnel',
-  incomplete: 'Configuration incomplète',
+  incomplete: 'En attente de configuration',
   disabled: 'Désactivé',
 };
 
@@ -83,6 +83,65 @@ const STATE_TONE: Record<string, 'green' | 'amber' | 'gray'> = {
   incomplete: 'amber',
   disabled: 'gray',
 };
+
+/**
+ * CHANTIER C — champs STRUCTURÉS des coordonnées bancaires.
+ *
+ * L'admin ne doit plus saisir du JSON brut pour rendre le virement
+ * opérationnel : chaque champ a sa place, et le bloc construit la
+ * `config` attendue par l'API. Le beneficiary / bankName / iban / bic /
+ * instructions ne sont JAMAIS codés en dur : ils viennent de la saisie
+ * admin (les valeurs du dépôt de test restent des valeurs de test).
+ */
+const BANK_FIELDS = [
+  { key: 'beneficiary', label: 'Bénéficiaire', placeholder: 'CODE DIALI' },
+  { key: 'bankName', label: 'Banque', placeholder: 'Nom de la banque' },
+  { key: 'iban', label: 'IBAN / coordonnées bancaires', placeholder: 'FR00 0000 0000 0000 0000 0000 000' },
+  { key: 'bic', label: 'BIC / SWIFT', placeholder: 'XXXFRPP' },
+  { key: 'instructions', label: 'Instructions pour le client', placeholder: 'Indiquez la référence à porter sur le virement…' },
+] as const;
+
+type BankConfig = Record<string, string>;
+
+/** Extrait les champs structurés d'une `config` libre. */
+function readBankConfig(config: unknown): BankConfig {
+  const out: BankConfig = {};
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return out;
+  const rec = config as Record<string, unknown>;
+  for (const f of BANK_FIELDS) {
+    const v = rec[f.key];
+    out[f.key] = typeof v === 'string' ? v : '';
+  }
+  return out;
+}
+
+/** Construit la `config` finale : champs structurés + clés techniques conservées. */
+function buildBankConfig(
+  bank: BankConfig,
+  previous: unknown,
+): Record<string, unknown> {
+  const base: Record<string, unknown> =
+    previous && typeof previous === 'object' && !Array.isArray(previous)
+      ? { ...(previous as Record<string, unknown>) }
+      : {};
+  // Le marqueur « non configuré » du seed disparaît dès que l'admin saisit
+  // de vraies coordonnées (sinon le moyen resterait « en attente »).
+  delete base.configurationRequired;
+  for (const f of BANK_FIELDS) {
+    const value = (bank[f.key] ?? '').trim();
+    if (value) base[f.key] = value;
+    else delete base[f.key];
+  }
+  return base;
+}
+
+/** Le virement est-il prêt à être proposé au client ? */
+function bankConfigComplete(bank: BankConfig): boolean {
+  const hasIban = !!(bank.iban ?? '').trim();
+  const hasBeneficiary = !!(bank.beneficiary ?? '').trim();
+  const hasBank = !!(bank.bankName ?? '').trim();
+  return hasIban || (hasBeneficiary && hasBank);
+}
 
 /** Frais lisibles (le serveur expose `feePercent` en string décimale). */
 function feeSummary(m: AdminPaymentMethod): string {
@@ -117,6 +176,8 @@ export default function ManagerPaymentMethodsPage() {
   const [feePercent, setFeePercent] = useState('');
   const [feeFixedCents, setFeeFixedCents] = useState('0');
   const [configText, setConfigText] = useState('{}');
+  // CHANTIER C — champs structurés des coordonnées bancaires (virement).
+  const [bank, setBank] = useState<BankConfig>({});
   const [busy, setBusy] = useState(false);
   // Parcours de paiement (les trois interrupteurs en base).
   const [caps, setCaps] = useState<PaymentCapabilities | null>(null);
@@ -172,6 +233,7 @@ export default function ManagerPaymentMethodsPage() {
     setFeePercent('');
     setFeeFixedCents('0');
     setConfigText('{}');
+    setBank({});
   };
 
   const startEdit = (row: AdminPaymentMethod) => {
@@ -182,6 +244,7 @@ export default function ManagerPaymentMethodsPage() {
     setFeePercent(row.feePercent ?? '');
     setFeeFixedCents(String(row.feeFixedCents ?? 0));
     setConfigText(JSON.stringify(row.config ?? {}, null, 2));
+    setBank(readBankConfig(row.config));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -217,6 +280,24 @@ export default function ManagerPaymentMethodsPage() {
     } catch {
       toast.warn('La config n’est pas un JSON valide.');
       return;
+    }
+
+    // CHANTIER C — les champs structurés (coordonnées bancaires) sont la
+    // source de vérité pour un virement : ils écrasent la config JSON afin
+    // qu'aucune valeur saisie ne soit perdue, et l'activation est refusée
+    // tant que les coordonnées ne sont pas complètes (sinon le moyen
+    // resterait « en attente de configuration » côté client).
+    const editingRow = rows?.find((m) => m.id === editingId) ?? null;
+    const isTransfer =
+      editingRow?.type === 'BANK_TRANSFER' || editingRow?.type === 'MANUAL_TRANSFER';
+    if (isTransfer) {
+      if (!bankConfigComplete(bank)) {
+        toast.warn(
+          'Coordonnées bancaires incomplètes : renseignez au moins l’IBAN, ou le bénéficiaire et la banque.',
+        );
+        return;
+      }
+      configObj = buildBankConfig(bank, configObj);
     }
 
     setBusy(true);
@@ -366,6 +447,50 @@ export default function ManagerPaymentMethodsPage() {
                   </Field>
                 )}
               </div>
+              {editing &&
+                (editing.type === 'BANK_TRANSFER' ||
+                  editing.type === 'MANUAL_TRANSFER') && (
+                  <div className="mt">
+                    <div className="section-title" style={{ marginBottom: 8 }}>
+                      <h3>Coordonnées bancaires</h3>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        Renseignez les coordonnées réelles de votre compte — elles
+                        sont affichées au client lors du règlement. Tant que ces
+                        informations sont absentes, le moyen reste « en attente
+                        de configuration » et n’est pas proposé au checkout.
+                      </span>
+                    </div>
+                    <div className="grid-form" style={{ gap: 12 }}>
+                      {BANK_FIELDS.map((f) => (
+                        <Field
+                          key={f.key}
+                          label={f.label}
+                          hint={
+                            f.key === 'iban'
+                              ? 'IBAN, ou coordonnées bancaires complètes.'
+                              : undefined
+                          }
+                        >
+                          <Input
+                            value={bank[f.key] ?? ''}
+                            onChange={(e) =>
+                              setBank((b) => ({ ...b, [f.key]: e.target.value }))
+                            }
+                            placeholder={f.placeholder}
+                            className="input-sm"
+                          />
+                        </Field>
+                      ))}
+                    </div>
+                    {!bankConfigComplete(bank) && (
+                      <div className="alert warn" style={{ marginTop: 10 }}>
+                        <b>Coordonnées incomplètes.</b> Saisissez au moins l’IBAN,
+                        ou le bénéficiaire et la banque, pour pouvoir activer ce
+                        moyen de paiement.
+                      </div>
+                    )}
+                  </div>
+                )}
               <Field
                 label="Config d'affichage (JSON non secret)"
                 hint="Coordonnées de virement, instructions… — les secrets (configEnc) ne sont jamais exposés."

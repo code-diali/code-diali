@@ -16,37 +16,16 @@ import {
   type PaymentCapabilities,
   type PublicPaymentMethod,
 } from '@/lib/api';
+import { transferLines } from '@/lib/transfer-config';
 
 const ORDER_KEY = 'codiali.order.v1';
 
 /**
  * V1 (M5) — coordonnées de virement lisibles depuis la config PUBLIQUE du
- * moyen (jamais de secret : c'est le contenu affiché au checkout). Clés
- * connues mappées en libellés, clés admin personnalisées incluses ;
- * `referenceNote`/`note` écartées (remplacées par la référence normalisée
- * = numéro de facture). Miroir exact de `transferLinesFromConfig` côté API.
+ * moyen (jamais de secret : c'est le contenu affiché au checkout). Implémentation
+ * PARTAGÉE (`@/lib/transfer-config`) : une seule règle d'affichage dans le
+ * web, miroir exact de `transferLinesFromConfig` côté API.
  */
-function transferLines(config: unknown): string[] {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return [];
-  const labels: Record<string, string> = {
-    bankName: 'Banque',
-    beneficiary: 'Bénéficiaire',
-    iban: 'IBAN',
-    ibanLabel: 'IBAN',
-    bic: 'BIC',
-    instructions: 'Instructions',
-    details: 'Détails',
-    coords: 'Coordonnées',
-    text: 'Information',
-  };
-  const out: string[] = [];
-  for (const [k, v] of Object.entries(config as Record<string, unknown>)) {
-    if (k === 'referenceNote' || k === 'note') continue;
-    if (typeof v !== 'string' || !v.trim()) continue;
-    out.push(`${labels[k] ?? k} : ${v.trim()}`);
-  }
-  return out;
-}
 
 /** États OrderStatus renvoyés par GET /store/orders/:id/status (sans PII). */
 type OrderStatusInfo = { found: boolean; status?: string };
@@ -462,6 +441,22 @@ function SuccessInner() {
               <p>
                 Le règlement est confirmé par notre équipe après réception — votre
                 service est ensuite préparé automatiquement.
+              </p>
+              {/* ChANTIER C — la DÉCLARATION du virement (référence + justificatif
+                  facultatif) se fait depuis l'espace client : elle enregistre la
+                  référence transmise et l'état « en attente de vérification ». */}
+              <p>
+                <b>Déjà effectué votre virement ?</b> Déclarez sa référence depuis
+                votre espace client (rubrique « Mes commandes ») : notre équipe la
+                vérifie et confirme le règlement.
+              </p>
+              <p>
+                <Link
+                  href={`/client/commandes?id=${encodeURIComponent(orderId)}`}
+                  className="btn-secondary"
+                >
+                  Déclarer mon virement
+                </Link>
               </p>
             </div>
           )}

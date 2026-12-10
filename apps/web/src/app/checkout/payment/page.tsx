@@ -21,6 +21,12 @@ import {
   type QuoteResult,
 } from '@/lib/api';
 import { buyerStorage } from '@/lib/cart';
+import {
+  defaultPaymentMethodId,
+  pendingPaymentLabel,
+  splitPaymentMethods,
+} from '@/lib/payment-methods';
+import { isTransferMethodType, transferLines } from '@/lib/transfer-config';
 import { TERMS_STATUS, TERMS_VERSION } from '@/lib/legal';
 
 /** Résultat de POST /store/checkout conservé pour la page de succès. */
@@ -91,7 +97,10 @@ function CheckoutPaymentView() {
       }
       const data = (Array.isArray(res.data) ? res.data : []) as PublicPaymentMethod[];
       setMethods(data);
-      if (data.length) setMethodId((id) => id || data[0].id);
+      // CHANTIER C — présélection : JAMAIS un moyen « en attente de
+      // configuration » (non sélectionnable) — le choix courant est conservé
+      // s'il reste utilisable, sinon le premier moyen utilisable.
+      setMethodId((id) => defaultPaymentMethodId(data, id));
     };
   }, []);
 
@@ -298,6 +307,11 @@ function CheckoutPaymentView() {
   // §5a — option solde : interrupteur actif (caps NON nulles = fail-closed)
   // ET client connecté (le solde appartient à un compte, jamais à un invité).
   const showWallet = !!caps?.walletPaymentEnabled && loggedIn;
+  // CHANTIER C — les moyens « en attente de configuration » (carte sans
+  // prestataire) restent AFFICHÉS pour expliquer leur indisponibilité, mais
+  // ne sont JAMAIS sélectionnables et ne bloquent JAMAIS le virement ni le
+  // solde du portefeuille.
+  const { usable: usableMethods, pending: pendingMethods } = splitPaymentMethods(methods);
 
   return (
     <div className="store-single">
@@ -343,7 +357,7 @@ function CheckoutPaymentView() {
                 </button>
               </div>
             )}
-            {methods !== null && methods.length === 0 && !methodsError && !showWallet && (
+            {methods !== null && usableMethods.length === 0 && !methodsError && !showWallet && (
               <div className="alert error" role="alert">
                 <b>Paiement indisponible :</b> aucun moyen de paiement n&apos;est actuellement actif.
                 La confirmation de commande est donc bloquée — réessayez plus tard.
@@ -373,7 +387,7 @@ function CheckoutPaymentView() {
                     </span>
                   </label>
                 )}
-                {methods.map((m) => (
+                {usableMethods.map((m) => (
                   <label key={m.id} className={`store-payment${methodId === m.id ? ' active' : ''}`}>
                     <input
                       type="radio"
@@ -385,10 +399,43 @@ function CheckoutPaymentView() {
                     <span className="store-payment-body">
                       <span className="store-payment-name">{m.name}</span>
                       {m.type === 'CARD' && <span className="muted" style={{ fontSize: 12 }}>Carte bancaire</span>}
+                      {isTransferMethodType(m.type) && (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          Virement bancaire — le règlement est confirmé par notre équipe
+                          après réception de votre virement.
+                        </span>
+                      )}
                       {feeLabel(m) && <span className="muted" style={{ fontSize: 12 }}>{feeLabel(m)}</span>}
-                      {configText(m.config) && <span className="muted store-payment-config">{configText(m.config)}</span>}
+                      {/* ChANTIER C — virement : TOUTES les coordonnées configurées
+                          par l'administration sont affichées (IBAN, bénéficiaire,
+                          banque, instructions) — jamais un IBAN inventé. */}
+                      {isTransferMethodType(m.type) && transferLines(m.config).map((l) => (
+                        <span key={l} className="muted store-payment-config">{l}</span>
+                      ))}
+                      {!isTransferMethodType(m.type) && configText(m.config) && (
+                        <span className="muted store-payment-config">{configText(m.config)}</span>
+                      )}
                     </span>
                   </label>
+                ))}
+                {/* CHANTIER C — moyen « en attente de configuration » (carte sans
+                    prestataire) : VISIBLE pour expliquer son indisponibilité,
+                    JAMAIS sélectionnable, et il ne bloque jamais le virement ni
+                    le solde du portefeuille. */}
+                {pendingMethods.map((m) => (
+                  <div
+                    key={m.id}
+                    className="store-payment store-payment-pending"
+                    aria-disabled="true"
+                    data-testid={`pending-payment-${m.id}`}
+                  >
+                    <span className="store-payment-body">
+                      <span className="store-payment-name">{m.name}</span>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {pendingPaymentLabel(m)}
+                      </span>
+                    </span>
+                  </div>
                 ))}
               </div>
             )}
@@ -483,8 +530,9 @@ function CheckoutPaymentView() {
               methods === null ||
               // V1 (M2) — bloqué seulement si AUCUNE voie n'existe (aucun
               // moyen externe ET pas d'option solde) : le choix solde seul
-              // est une voie de règlement valide.
-              (methods.length === 0 && !showWallet) ||
+              // est une voie de règlement valide. Un moyen « en attente de
+              // configuration » n'est PAS une voie de règlement.
+              (usableMethods.length === 0 && !showWallet) ||
               // V1 (M4) — CGV non acceptées = commande impossible.
               !termsAccepted ||
               quoteLoading ||

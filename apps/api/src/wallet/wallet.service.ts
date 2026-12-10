@@ -6,11 +6,15 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Prisma, WalletTransactionType, WalletTxStatus } from '@prisma/client';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtPayload } from '../auth/types';
+import {
+  createProofStore,
+  type ProofStore,
+  type StoredProof,
+} from '../common/proof-storage';
 
 /** Entrée d'un mouvement de solde appliqué (crédit/débit immédiat). */
 export interface ApplyWalletInput {
@@ -62,32 +66,6 @@ type WalletTxIdentityRow = {
   invoiceId: string | null;
   reference: string | null;
 };
-const PROOF_EXT: Record<string, string> = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'application/pdf': '.pdf',
-};
-
-// GO Q8 — contenu RÉEL du justificatif : c'est la signature binaire (magic
-// bytes) qui fait foi, jamais le MIME déclaré par le client.
-const PROOF_MAGIC: { mime: string; sniff: (b: Buffer) => boolean }[] = [
-  {
-    mime: 'image/png',
-    sniff: (b) =>
-      b.length >= 8 &&
-      b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
-  },
-  { mime: 'image/jpeg', sniff: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  {
-    mime: 'image/webp',
-    sniff: (b) =>
-      b.length >= 12 &&
-      b.toString('latin1', 0, 4) === 'RIFF' &&
-      b.toString('latin1', 8, 12) === 'WEBP',
-  },
-  { mime: 'application/pdf', sniff: (b) => b.length >= 5 && b.toString('latin1', 0, 5) === '%PDF-' },
-];
 
 /**
  * GO P6 (lot C2 - portefeuille) — SERVICE UNIQUE du solde.
@@ -105,6 +83,17 @@ const PROOF_MAGIC: { mime: string; sniff: (b: Buffer) => boolean }[] = [
  */
 @Injectable()
 export class WalletService {
+  /**
+   * Magasin de justificatifs — RÈGLE PARTAGÉE (`common/proof-storage.ts`) :
+   * le contenu réel (magic bytes) fait foi, le nom de fichier est aléatoire et
+   * le stockage est HORS de tout répertoire public. L'ancien emplacement
+   * `public/wallet-proofs/` n'est plus qu'un repli en LECTURE (Q8).
+   */
+  private readonly proofs: ProofStore = createProofStore({
+    directory: PROOF_DIR,
+    legacyDirectories: [LEGACY_PROOF_DIR],
+  });
+
   constructor(private readonly prisma: PrismaService) {}
 
   private assertAmount(amountCents: number): void {
@@ -443,53 +432,23 @@ export class WalletService {
    * Justificatif (image/PDF ≤ 5 Mo) : disque `storage/wallet-proofs/` —
    * GO Q8 : HORS répertoire public. Le TYPE retenu est celui DÉTECTÉ dans le
    * contenu (magic bytes) ; un MIME déclaré incohérent est refusé (400).
+   * Règle PARTAGÉE avec le règlement des commandes par virement
+   * (`common/proof-storage.ts`) : un seul implémentateur, deux parcours.
    */
   persistProof(file: {
     originalname: string;
     mimetype: string;
     buffer?: Buffer;
-  }): { fileName: string; path: string; mime: string } {
-    if (!file.buffer) {
-      throw new BadRequestException('Justificatif illisible.');
-    }
-    const detected = PROOF_MAGIC.find((m) => m.sniff(file.buffer!));
-    if (!detected) {
-      throw new BadRequestException(
-        'Contenu du justificatif non reconnu (signature PNG, JPEG, WebP ou PDF attendue).',
-      );
-    }
-    if (detected.mime !== file.mimetype) {
-      throw new BadRequestException(
-        `Contenu du justificatif incohérent avec le type déclaré (${file.mimetype} déclaré, ${detected.mime} détecté).`,
-      );
-    }
-    const ext = PROOF_EXT[detected.mime];
-    const fileName = `proof-${randomBytes(8).toString('hex')}${ext}`;
-    fs.mkdirSync(PROOF_DIR, { recursive: true });
-    fs.writeFileSync(path.join(PROOF_DIR, fileName), file.buffer);
-    return { fileName, path: fileName, mime: detected.mime };
+  }): StoredProof {
+    return this.proofs.persist(file);
   }
 
   removeProof(proofPath: string | null | undefined): void {
-    if (!proofPath) return;
-    for (const dir of [PROOF_DIR, LEGACY_PROOF_DIR]) {
-      const abs = path.join(dir, path.basename(proofPath));
-      if (fs.existsSync(abs)) {
-        try {
-          fs.unlinkSync(abs);
-        } catch {
-          // Fichier déjà absent : rien à nettoyer.
-        }
-        return;
-      }
-    }
+    this.proofs.remove(proofPath);
   }
 
   proofAbsolutePath(proofPath: string): string {
-    const abs = path.join(PROOF_DIR, path.basename(proofPath));
-    if (fs.existsSync(abs)) return abs;
-    // Repli LECTURE seule pour les justificatifs déposés avant Q8.
-    return path.join(LEGACY_PROOF_DIR, path.basename(proofPath));
+    return this.proofs.absolutePath(proofPath);
   }
 
   /**

@@ -21,6 +21,9 @@ import { DeploymentEvidenceService } from './deployment-evidence.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { OrderCancelService } from './order-cancel.service';
 import { OrderLifecycleService } from './order-lifecycle.service';
+import { OrderTransferService } from './order-transfer.service';
+import { AdminOrderTransferController } from './admin-order-transfer.controller';
+import { ClientOrderTransferController } from './client-order-transfer.controller';
 import { PaymentMethodsController, PaymentCapabilitiesController } from './payment-methods.controller';
 import { PaymentSettingsAdminController } from './payment-settings.admin.controller';
 import { PaymentSettingsService } from './payment-settings.service';
@@ -65,8 +68,10 @@ import { RenewalService } from './renewal.service';
     PaymentSettingsAdminController,
     BillingPaymentAdminController,
     AdminOrdersController,
+    AdminOrderTransferController,
     AdminBillingController,
     ClientStoreController,
+    ClientOrderTransferController,
     CheckoutController,
     StoreProvisioningAdminController,
     StoreSubdomainController,
@@ -84,6 +89,9 @@ import { RenewalService } from './renewal.service';
     ProvisioningService,
     OrderCancelService,
     OrderLifecycleService,
+    // ChANTIER C — règlement d'une commande par virement bancaire (déclaration
+    // client + validation équipe, atomique et idempotente).
+    OrderTransferService,
     PanelTransportFactory,
     HttpAvailabilityService,
     ReconcileSettingsService,

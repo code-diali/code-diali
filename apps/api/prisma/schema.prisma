@@ -1287,6 +1287,55 @@ enum OrderStatus {
   REFUNDED // Remboursée
 }
 
+// ChANTIER C — demande de règlement d'une commande par virement bancaire.
+// Cycle de vie STRICT : PENDING (déposée par le client) → ACCEPTED (validée
+// par l'équipe : le règlement est CONFIRMÉ) ou REJECTED (refusée : AUCUN
+// droit ouvert, AUCUN crédit). Jamais de passage direct à ACCEPTED sans
+// demande PENDING : l'acceptation est TOUJOURS un acte humain tracé.
+enum OrderTransferRequestStatus {
+  PENDING // En attente de vérification par l'équipe
+  ACCEPTED // Validée → commande confirmée payée
+  REJECTED // Refusée → aucun droit ouvert
+}
+
+// ChANTIER C — demande de règlement par virement d'une commande.
+//
+// Le client déclare son virement (référence bancaire + justificatif
+// OPTIONNEL) ; l'équipe vérifie puis ACCEPTE ou REFUSE. L'acceptation est
+// atomique avec la confirmation de la commande (CAS `PENDING → ACCEPTED` +
+// CAS `PENDING_PAYMENT → PAID` dans la MÊME transaction) : une double
+// validation ne peut donc JAMAIS ouvrir deux fois les droits.
+//
+// `bankRef` est la référence de rapprochement bancaire CONSTATÉE par
+// l'équipe (unicité garantie : un même encaissement ne finance qu'une
+// seule demande). `adminActorId` / `adminActorEmail` + `decidedAt` +
+// `comment` portent l'identité, la date et le commentaire du décideur.
+model OrderTransferRequest {
+  id              String                     @id @default(cuid())
+  orderId         String
+  order           Order                      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customerId      String
+  customer        Customer                   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  reference       String // référence du virement déclarée par le client
+  amountCents     Int // montant attendu (figé à la déclaration)
+  currency        String                     @default("USD")
+  proofFileName   String? // justificatif OPTIONNEL (nom de fichier)
+  proofPath       String? // justificatif OPTIONNEL (stockage HORS répertoire public)
+  proofMime       String?
+  status          OrderTransferRequestStatus @default(PENDING)
+  bankRef         String?                    @unique // référence de rapprochement (admin)
+  adminActorId    String? // qui a décidé (audit)
+  adminActorEmail String?
+  decidedAt       DateTime?
+  comment         String? // commentaire de l'équipe (motif de refus ou observation)
+  createdAt       DateTime                   @default(now())
+  updatedAt       DateTime                   @updatedAt
+
+  @@index([orderId])
+  @@index([status])
+  @@index([customerId])
+}
+
 enum OrderDomainType {
   NONE // produit sans domaine requis
   EXISTING_DOMAIN // « Mon domaine existant » — attente de propagation DNS
@@ -1351,6 +1400,8 @@ model Customer {
   orders             Order[]
   invoices           Invoice[]
   cardPayments       CardPayment[] // GO Stripe — intentions de paiement carte
+  // ChANTIER C — demandes de règlement par virement des commandes du client.
+  transferRequests   OrderTransferRequest[]
 
   @@index([email])
 }
@@ -1827,6 +1878,10 @@ model Order {
   statusHistory OrderStatusHistory[]
   invoice       Invoice?
   provisioningLogs ProvisioningLog[]
+  // ChANTIER C — demandes de règlement par virement déposées par le client
+  // pour cette commande (relation inverse 1:n : plusieurs déclarations
+  // possibles, une seule PENDING à la fois).
+  transferRequests OrderTransferRequest[]
   // Back-relation : l'abonnement créé/upgradé par cette commande (modèle
   // order-driven). Le FK vit sur Subscription.orderId (1:1, où l'abonnement
   // référence toujours sa dernière commande).

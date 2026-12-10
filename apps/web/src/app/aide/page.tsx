@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { AppShell } from '@/components/app-shell';
+import { Modal } from '@/components/modal';
 import { spaceNavFor } from '@/config/nav';
 import { PageLoading } from '@/components/ui';
 import { useToast } from '@/components/toast';
@@ -188,30 +189,28 @@ export default function AidePage() {
 
       {/* ── Lecteur d'article ───────────────────────────────────────────── */}
       {open && (
-        <div className="drawer-overlay">
-          <div className="drawer" style={{ width: 'min(720px, 100%)' }}>
-            <div className="drawer-head">
-              <div className="flex-1">
-                <div className="drawer-title">{open.title}</div>
-                <div className="drawer-sub">
-                  {open.category && <>{open.category} · </>}
-                  mis à jour le {new Date(open.updatedAt).toLocaleDateString('fr-FR')}
-                </div>
-              </div>
-              <button type="button" className="icon-btn drawer-close" onClick={() => setOpen(null)} aria-label="Fermer">✕</button>
-            </div>
-            <div className="drawer-body">
-              {reading ? (
-                <div className="page-loading" style={{ padding: '30px 0' }}><span className="spinner" /> Lecture…</div>
-              ) : (
-                <article
-                  className="article-body"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(open.body) }}
-                />
-              )}
-            </div>
-          </div>
-        </div>
+        <Modal
+          title={open.title}
+          sub={
+            <>
+              {open.category && <>{open.category} · </>}
+              mis à jour le {new Date(open.updatedAt).toLocaleDateString('fr-FR')}
+            </>
+          }
+          onClose={() => setOpen(null)}
+          dismissible
+          className="modal-wide"
+          testId="help-article"
+        >
+          {reading ? (
+            <div className="page-loading" style={{ padding: '30px 0' }}><span className="spinner" /> Lecture…</div>
+          ) : (
+            <article
+              className="article-body"
+              dangerouslySetInnerHTML={{ __html: sanitizeHtml(open.body) }}
+            />
+          )}
+        </Modal>
       )}
     </AppShell>
   );

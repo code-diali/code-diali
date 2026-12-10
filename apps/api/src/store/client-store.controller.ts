@@ -526,6 +526,11 @@ const ORDER_LIST_SELECT = {
   customerName: true,
   customerEmail: true,
   paymentMethodName: true,
+  // CHANTIER C — type du moyen de paiement choisi par le client (info
+  // publique, déjà connue de lui) : permet à l'IHM de n'afficher le
+  // formulaire de DÉCLARATION DE VIREMENT que pour une commande réellement
+  // réglée par virement (jamais pour une commande payée par solde).
+  paymentMethod: { select: { id: true, name: true, type: true } },
   product: { select: { slug: true } },
   invoice: { select: { id: true, number: true, status: true } },
 } satisfies Prisma.OrderSelect;

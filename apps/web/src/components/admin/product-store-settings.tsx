@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   apiError,
   createCheckoutField,
@@ -12,6 +12,7 @@ import {
   updateStoreSettings,
   type ProductAdmin,
 } from '@/lib/api';
+import { useFormDirty } from '@/lib/use-form-dirty';
 import { useToast } from '@/components/toast';
 import { Badge, Button, Field, Input, Panel, Select } from '@/components/ui';
 import { IconChevronDown, IconChevronUp, IconPlus, IconTrash, IconX } from '@/components/icons';
@@ -67,24 +68,35 @@ export function StoreSettingsDrawer({
   const [busy, setBusy] = useState(false);
 
   // ── Base de référence (pour détecter les modifs non enregistrées) ─────────
-  const baseAllow = product.allowEditConfig ?? true;
-  const baseInstall = dollars(product.installationFeeCents);
-  const baseRepo = product.moduleParams?.repoUrl ?? '';
-  const baseBranch = product.moduleParams?.branch ?? '';
-  const baseBuild = product.moduleParams?.buildPack ?? '';
-  const basePub = product.moduleParams?.publishDirectory ?? '';
-  const baseStatic = !!product.moduleParams?.isStatic;
-  const baseProv = product.provisionModuleId ?? '';
-
-  const dirty =
-    allowEdit !== baseAllow ||
-    installDollars !== baseInstall ||
-    repoUrl !== baseRepo ||
-    branch !== baseBranch ||
-    buildPack !== baseBuild ||
-    publishDirectory !== basePub ||
-    isStatic !== baseStatic ||
-    provisionModuleId !== baseProv;
+  // La comparaison porte sur un snapshot de VALEURS (pas sur des comparaisons
+  // champ par champ dispersées) : le modèle pur compare des structures
+  // imbriquées, listes et `null` correctement, et l'onglet redevient propre
+  // après un enregistrement RÉUSSI.
+  const values = useMemo(
+    () => ({
+      allowEdit,
+      installationFeeCents: Number.isFinite(Number(installDollars))
+        ? Math.round(Number(installDollars) * 100)
+        : 0,
+      repoUrl: repoUrl.trim(),
+      branch: branch.trim(),
+      buildPack: buildPack.trim(),
+      publishDirectory: publishDirectory.trim(),
+      isStatic,
+      provisionModuleId: provisionModuleId.trim(),
+    }),
+    [
+      allowEdit,
+      installDollars,
+      repoUrl,
+      branch,
+      buildPack,
+      publishDirectory,
+      isStatic,
+      provisionModuleId,
+    ],
+  );
+  const { dirty, markSaved } = useFormDirty(values);
 
   // Informe le parent (bloqueur de changement d'onglet) de l'état non enregistré.
   useEffect(() => {
@@ -120,7 +132,11 @@ export function StoreSettingsDrawer({
         allowEditConfig: allowEdit,
         installationFeeCents: Number.isFinite(cents) && cents >= 0 ? cents : 0,
       });
-      if (!r1.ok) return toast.error(apiError(r1, 'Échec de l’enregistrement des réglages.'));
+      if (!r1.ok) {
+        // ÉCHEC : les modifications restent signalées.
+        toast.error(apiError(r1, 'Échec de l’enregistrement des réglages.'));
+        return;
+      }
       const r2 = await updateProduct(token, product.id, {
         moduleParams: {
           // Champ vidé = SUPPRESSION explicite de la configuration : l'API
@@ -134,7 +150,12 @@ export function StoreSettingsDrawer({
         },
         provisionModuleId: provisionModuleId.trim() || '',
       });
-      if (!r2.ok) return toast.error(apiError(r2, 'Échec de l’enregistrement de l’application par défaut.'));
+      if (!r2.ok) {
+        toast.error(apiError(r2, 'Échec de l’enregistrement de l’application par défaut.'));
+        return;
+      }
+      // SUCCÈS : la référence devient l'état courant → l'onglet est propre.
+      markSaved();
       toast.ok('Tout a été enregistré.');
       onUpdated?.();
     } finally {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   apiError,
@@ -10,6 +10,7 @@ import {
   type ProductAdmin,
   type ProductCategory,
 } from '@/lib/api';
+import { useFormDirty } from '@/lib/use-form-dirty';
 import { useToast } from '@/components/toast';
 import { Badge, Button, Field, Input, Panel, Select } from '@/components/ui';
 
@@ -96,12 +97,20 @@ export function ProductEditPanel({
   const [busy, setBusy] = useState(false);
 
   // Détection de modifications non enregistrées (remontée au ProductEditor).
-  const dirty =
-    name.trim() !== product.name ||
-    (kind.trim() || 'generic') !== (product.kind || 'generic') ||
-    status !== product.status ||
-    (catId || '') !== (product.categoryId || '') ||
-    (packId || '') !== (product.packId || '');
+  // L'état courant est comparé à la RÉFÉRENCE (valeurs initiales chargées)
+  // par le modèle pur : aucun faux positif à l'ouverture, et l'onglet redevient
+  // propre après un enregistrement RÉUSSI.
+  const values = useMemo(
+    () => ({
+      name: name.trim(),
+      kind: kind.trim() || 'generic',
+      status,
+      categoryId: catId || null,
+      packId: packId || null,
+    }),
+    [name, kind, status, catId, packId],
+  );
+  const { dirty, markSaved } = useFormDirty(values);
   useEffect(() => {
     onDirtyChange?.('general', dirty);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -129,7 +138,13 @@ export function ProductEditPanel({
       packId: packId || null,
     });
     setBusy(false);
-    if (!r.ok) return toast.error(apiError(r, 'Échec de la mise à jour du produit.'));
+    if (!r.ok) {
+      // ÉCHEC : les modifications restent signalées (elles ne sont pas perdues).
+      toast.error(apiError(r, 'Échec de la mise à jour du produit.'));
+      return;
+    }
+    // SUCCÈS : la référence devient l'état courant → l'onglet est propre.
+    markSaved();
     toast.ok('Produit mis à jour.');
     onUpdated?.();
   }

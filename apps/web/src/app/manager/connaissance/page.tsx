@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppShell } from '@/components/app-shell';
+import { Modal } from '@/components/modal';
 import {
   Alert,
   Badge,
@@ -302,16 +303,20 @@ export default function ConnaissancePage() {
 
       {/* ── Éditeur (dessin) ─────────────────────────────────────────────── */}
       {editing && (
-        <div className="drawer-overlay">
-          <div className="drawer" style={{ width: 'min(680px, 100%)' }}>
-            <div className="drawer-head">
-              <div className="flex-1">
-                <div className="drawer-title">{editing === 'new' ? 'Nouvel article' : 'Éditer l’article'}</div>
-                {editing !== 'new' && <div className="drawer-sub">{(editing as KnowledgeArticle).title}</div>}
-              </div>
-              <button type="button" className="icon-btn drawer-close" onClick={() => setEditing(null)} aria-label="Fermer">✕</button>
-            </div>
-            <div className="drawer-body stack" style={{ gap: 12 }}>
+        <Modal
+          title={editing === 'new' ? 'Nouvel article' : 'Éditer l’article'}
+          sub={editing !== 'new' ? (editing as KnowledgeArticle).title : undefined}
+          onClose={() => setEditing(null)}
+          className="modal-wide"
+          testId="knowledge-editor"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setEditing(null)}>Annuler</Button>
+              <Button onClick={save} busy={saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</Button>
+            </>
+          }
+        >
+          <div className="stack" style={{ gap: 12 }}>
               <Alert tone="info" title={AUDIENCE_LABEL[draft.audience ?? 'ADMIN']}>
                 {draft.audience === 'ADMIN'
                   ? 'Visible uniquement par les administrateurs.'
@@ -392,14 +397,8 @@ export default function ConnaissancePage() {
                   placeholder="sécurité, mfa, oauth"
                 />
               </label>
-
-              <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
-                <Button variant="secondary" onClick={() => setEditing(null)}>Annuler</Button>
-                <Button onClick={save} busy={saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</Button>
-              </div>
-            </div>
           </div>
-        </div>
+        </Modal>
       )}
     </AppShell>
   );

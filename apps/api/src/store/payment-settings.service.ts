@@ -9,6 +9,10 @@ import {
   stripeUnusableReason,
   stripeUsability,
 } from '../payments/stripe-usability';
+import {
+  hasTransferCoordinates,
+  isTransferMethodType,
+} from './payment-method-availability';
 
 /** Parcours de paiement pilotés par `PaymentSettings` (interrupteurs indépendants). */
 export type PaymentCapability = 'wallet' | 'cardOrder' | 'cardTopup' | 'bankTransferTopup';
@@ -352,8 +356,13 @@ export class PaymentSettingsService {
       }
       if (status.kind === 'unavailable') {
         return {
+          // CHANTIER C — la carte reste VISIBLE dans les paramètres admin
+          // (elle ne disparaît pas de l'architecture), mais son état est
+          // explicitement « en attente de configuration » : aucun paiement
+          // par carte n'est proposé ni opérationnel tant qu'aucun
+          // prestataire n'est intégré.
           state: 'incomplete',
-          stateReason: `Configuration incomplète : ${status.reason}. La carte reste masquée au client tant que ce n’est pas réglé.`,
+          stateReason: `En attente de configuration : ${status.reason}. La carte reste masquée au client tant qu’un prestataire n’est pas intégré.`,
         };
       }
       if (status.currencies.length > 0 && !status.currencies.includes('USD')) {
@@ -376,6 +385,23 @@ export class PaymentSettingsService {
     }
 
     const config = method.config;
+    // Virement / transfert : il faut des coordonnées RÉELLES (IBAN, ou
+    // bénéficiaire + banque) ET pas de marqueur « non configuré » — sinon le
+    // moyen est proposé au client sans qu'il puisse payer (cause du message
+    // « Aucun moyen de paiement n'est actuellement actif »).
+    if (isTransferMethodType(method.type)) {
+      if (!hasTransferCoordinates(config)) {
+        return {
+          state: 'incomplete',
+          stateReason:
+            'En attente de configuration : les coordonnées bancaires (IBAN, ou bénéficiaire + banque) doivent être saisies avant d’activer ce moyen.',
+        };
+      }
+      return {
+        state: 'operational',
+        stateReason: 'Opérationnel : moyen actif avec ses coordonnées d’affichage.',
+      };
+    }
     const hasConfig =
       config !== null &&
       typeof config === 'object' &&

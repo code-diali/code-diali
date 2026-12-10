@@ -16,6 +16,7 @@ import {
 } from '@/lib/api';
 import { useAdminSession } from '@/lib/session';
 import { useToast } from '@/components/toast';
+import { Modal } from '@/components/modal';
 import { AppShell } from '@/components/app-shell';
 import { ADMIN_NAV } from '@/config/nav';
 import {
@@ -724,42 +725,50 @@ export default function ManagerServeursPage() {
       </div>
 
       {/* Fenêtre modale centrée de création / édition (fermeture UNIQUEMENT
-          par « Annuler » / ✕ — pas de clic sur le fond, pas d'Échap). */}
+          par « Annuler » / ✕ — pas de clic sur le fond, pas d'Échap).
+          Elle s'appuie sur la MODALE PARTAGÉE (portail React vers document.body)
+          : centrée horizontalement ET verticalement dans la zone visible. */}
       {drawer && (
-        <div className="drawer-overlay">
-          <div className="drawer" role="dialog" aria-modal="true" aria-label={drawerTitle}>
-            <div className="drawer-head">
-              <div className="flex-1">
-                <div className="drawer-title">{drawerTitle}</div>
-                <div className="drawer-sub">
-                  {drawer.kind === 'create'
-                    ? 'Ajouter un hôte à l’infrastructure — tous les champs au-delà du nom/hostname sont optionnels.'
-                    : 'Tous les champs au-delà du nom/hostname restent optionnels.'}
-                </div>
-              </div>
+        <Modal
+          title={drawerTitle}
+          sub={
+            drawer.kind === 'create'
+              ? 'Ajouter un hôte à l’infrastructure — tous les champs au-delà du nom/hostname sont optionnels.'
+              : 'Tous les champs au-delà du nom/hostname restent optionnels.'
+          }
+          onClose={() => setDrawer(null)}
+          testId="server-drawer"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitDrawer();
+          }}
+          footer={
+            <>
               <Button
                 variant="secondary"
-                className="drawer-close"
+                type="button"
                 disabled={busy !== null}
                 onClick={() => setDrawer(null)}
-                title="Fermer"
-                aria-label="Fermer"
               >
-                <IconX size={15} />
+                Annuler
               </Button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void submitDrawer();
-              }}
-            >
-              <div className="drawer-body">
-                <div className="grid-form">
-                  <Field label="Nom" required>
-                    <Input value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder="prod-01" />
-                  </Field>
+              <Button type="submit" disabled={busy !== null}>
+                {busy
+                  ? drawer.kind === 'create'
+                    ? 'Création…'
+                    : 'Enregistrement…'
+                  : drawer.kind === 'create'
+                    ? 'Créer le serveur'
+                    : 'Enregistrer'}
+                {!busy && drawer.kind === 'edit' && <IconCheck size={14} />}
+              </Button>
+            </>
+          }
+        >
+          <div className="grid-form">
+            <Field label="Nom" required>
+              <Input value={draft.name} onChange={(e) => set('name', e.target.value)} placeholder="prod-01" />
+            </Field>
                   <Field label="Hostname" required>
                     <Input value={draft.hostname} onChange={(e) => set('hostname', e.target.value)} placeholder="node1.exemple.com" />
                   </Field>
@@ -902,31 +911,7 @@ export default function ManagerServeursPage() {
                     </div>
                   )}
                 </div>
-              </div>
-
-              <div className="drawer-foot">
-                <Button
-                  variant="secondary"
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => setDrawer(null)}
-                >
-                  Annuler
-                </Button>
-                <Button type="submit" disabled={busy !== null}>
-                  {busy
-                    ? drawer.kind === 'create'
-                      ? 'Création…'
-                      : 'Enregistrement…'
-                    : drawer.kind === 'create'
-                      ? 'Créer le serveur'
-                      : 'Enregistrer'}
-                  {!busy && drawer.kind === 'edit' && <IconCheck size={14} />}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
+        </Modal>
       )}
     </AppShell>
   );

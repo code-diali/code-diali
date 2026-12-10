@@ -7,6 +7,7 @@ import type {
   ProductAdmin,
   ProductCategory,
 } from '@/lib/api';
+import { createDirtyRegistry } from '@/lib/form-dirty';
 import { ProductEditPanel } from '@/components/admin/product-edit-panel';
 import { StoreSettingsDrawer } from '@/components/admin/product-store-settings';
 import { ProductVitrineTab } from '@/components/admin/product-vitrine-tab';
@@ -67,14 +68,19 @@ export function ProductEditor({
   const dirtyTabsRef = useRef<string[]>([]);
   dirtyTabsRef.current = dirtyTabs;
 
+  /**
+   * Registre des onglets « sales » (état INDÉPENDANT par onglet).
+   *
+   * Un onglet DÉMONTÉ est oublié : son drapeau ne peut plus bloquer la
+   * navigation, sinon l'avertissement « Modifications non enregistrées »
+   * resterait affiché alors que l'onglet (et ses modifications) a disparu.
+   */
+  const registryRef = useRef(createDirtyRegistry());
+
   // Registre des onglets à modifications non enregistrées (formulaires).
   const onDirtyChange = useCallback((key: string, dirty: boolean) => {
-    setDirtyTabs((prev) => {
-      const has = prev.includes(key);
-      if (dirty && !has) return [...prev, key];
-      if (!dirty && has) return prev.filter((k) => k !== key);
-      return prev;
-    });
+    registryRef.current.set(key, dirty);
+    setDirtyTabs(registryRef.current.dirtyKeys());
   }, []);
 
   // Alerte le navigateur si on quitte la page avec des modifs non enregistrées.
@@ -88,6 +94,21 @@ export function ProductEditor({
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
   }, []);
+
+  /**
+   * Onglet précédent : quand l'onglet actif change, l'ancien formulaire est
+   * DÉMONTÉ (ses modifications ne sont plus en mémoire) → son drapeau « sale »
+   * est oublié. Sans cela, l'avertissement global et le blocage de navigation
+   * resteraient actifs pour un onglet qui n'existe plus.
+   */
+  const prevTabRef = useRef<TabKey>(tab);
+  useEffect(() => {
+    const prev = prevTabRef.current;
+    if (prev === tab) return;
+    prevTabRef.current = tab;
+    registryRef.current.forget(prev);
+    setDirtyTabs(registryRef.current.dirtyKeys());
+  }, [tab]);
 
   // Bloque le changement d'onglet tant que des modifs ne sont pas enregistrées,
   // via une boîte de confirmation PLATEFORME (pas de window.confirm navigateur).

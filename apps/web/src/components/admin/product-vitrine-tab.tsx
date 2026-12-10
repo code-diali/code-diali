@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   apiError,
   updateProduct,
   type ProductAdmin,
   type ProductPatchInput,
 } from '@/lib/api';
+import { useFormDirty } from '@/lib/use-form-dirty';
 import { useToast } from '@/components/toast';
 import { Button, Field, Input, Panel, Select } from '@/components/ui';
 
@@ -60,23 +61,48 @@ export function ProductVitrineTab({
   const [busy, setBusy] = useState(false);
 
   // Détection de modifications non enregistrées (remontée au ProductEditor).
-  const dirty =
-    (slug.trim() || null) !== (product.slug || null) ||
-    (slogan.trim() || null) !== (product.slogan || null) ||
-    (shortDesc.trim() || null) !== (product.shortDescription || null) ||
-    (description.trim() || null) !== (product.description || null) ||
-    (color.trim() || null) !== (product.color || null) ||
-    hidden !== !!product.hidden ||
-    displayOrder !== (product.displayOrder ?? 0) ||
-    (price.trim() || '0') !== dollars(product.priceHtCents) ||
-    (promo.trim() || '0') !== dollars(product.promoPriceHtCents) ||
-    cycle !== (product.billingCycle ?? 'MONTHLY') ||
-    domainRequired !== !!product.domainRequired ||
-    (welcomeTemplate.trim() || null) !== (product.welcomeEmailTemplate || null) ||
-    stockEnabled !== !!product.stockEnabled ||
-    stockQty !== (product.stockQty ?? 0) ||
-    crossSell !== !!product.crossSell ||
-    freePlan !== !!product.freePlan;
+  // Les montants sont comparés en CENTIMES (nombre|null) et non en chaînes :
+  // la comparaison en chaînes confondait « 0,00 » et « vide » pour un prix
+  // nul, ce qui signalait une modification FANTÔME dès l'ouverture.
+  const values = useMemo(
+    () => ({
+      slug: slug.trim() || null,
+      slogan: slogan.trim() || null,
+      shortDesc: shortDesc.trim() || null,
+      description: description.trim() || null,
+      color: color.trim() || null,
+      hidden,
+      displayOrder,
+      priceHtCents: toCents(price),
+      promoPriceHtCents: toCents(promo),
+      cycle,
+      domainRequired,
+      welcomeTemplate: welcomeTemplate.trim() || null,
+      stockEnabled,
+      stockQty: stockEnabled ? stockQty : null,
+      crossSell,
+      freePlan,
+    }),
+    [
+      slug,
+      slogan,
+      shortDesc,
+      description,
+      color,
+      hidden,
+      displayOrder,
+      price,
+      promo,
+      cycle,
+      domainRequired,
+      welcomeTemplate,
+      stockEnabled,
+      stockQty,
+      crossSell,
+      freePlan,
+    ],
+  );
+  const { dirty, markSaved } = useFormDirty(values);
   useEffect(() => {
     onDirtyChange?.('vitrine', dirty);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -104,7 +130,13 @@ export function ProductVitrineTab({
     };
     const r = await updateProduct(token, product.id, patch);
     setBusy(false);
-    if (!r.ok) return toast.error(apiError(r, 'Échec de l’enregistrement de la vitrine.'));
+    if (!r.ok) {
+      // ÉCHEC : les modifications restent signalées.
+      toast.error(apiError(r, 'Échec de l’enregistrement de la vitrine.'));
+      return;
+    }
+    // SUCCÈS : la référence devient l'état courant → l'onglet est propre.
+    markSaved();
     toast.ok('Vitrine du produit enregistrée.');
     onUpdated?.();
   }

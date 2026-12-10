@@ -1,8 +1,11 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { PaymentMethodType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PaymentSettingsService } from './payment-settings.service';
+import {
+  publicPaymentMethodView,
+  type PublicPaymentMethodView,
+} from './payment-method-availability';
 
 /**
  * PUBLIC — moyens de paiement actifs pour le tunnel checkout (Bloc C).
@@ -54,22 +57,39 @@ export class PaymentMethodsController {
       },
     });
     // Vue lisible : on ne renvoie que les champs publics (jamais configEnc),
-    // et la carte uniquement si son PARCOURS commande est activé ET traitable.
+    // et la carte AVEC son état RÉEL de disponibilité (opérationnelle ou
+    // explicitement « en attente de configuration »).
+    //
+    // CHANTIER C — un moyen ACTIVÉ mais INUTILISABLE (virement sans
+    // coordonnées bancaires saisies) n'est PAS renvoyé : le proposer au client
+    // le ferait commander sans pouvoir régler (et expliquait le message
+    // « Aucun moyen de paiement n'est actuellement actif » alors que des
+    // moyens étaient activés). Règle partagée avec le gate du checkout.
+    //
+    // EXCEPTION — la CARTE : elle reste VISIBLE mais explicitement « en
+    // attente de configuration » (`pending: true`, non sélectionnable) —
+    // elle n'est jamais proposée au client (aucun prestataire) et ne bloque
+    // JAMAIS le virement ni le solde.
     return methods
-      .filter(
-        (m) =>
-          m.type !== PaymentMethodType.CARD ||
-          (caps.cardOrderPaymentEnabled && caps.cardAvailable),
+      .map((m) =>
+        publicPaymentMethodView(
+          {
+            id: m.id,
+            name: m.name,
+            type: m.type,
+            isActive: m.isActive,
+            config: m.config,
+            feeType: m.feeType,
+            feePercent: m.feePercent !== null ? Number(m.feePercent) : null,
+            feeFixedCents: m.feeFixedCents,
+          },
+          {
+            usable: caps.cardOrderPaymentEnabled && caps.cardAvailable,
+            providerAvailable: caps.cardAvailable,
+          },
+        ),
       )
-      .map((m) => ({
-        id: m.id,
-        name: m.name,
-        type: m.type,
-        config: m.config,
-        feeType: m.feeType,
-        feePercent: m.feePercent !== null ? Number(m.feePercent) : null,
-        feeFixedCents: m.feeFixedCents,
-      }));
+      .filter((m): m is PublicPaymentMethodView => m !== null);
   }
 }
 

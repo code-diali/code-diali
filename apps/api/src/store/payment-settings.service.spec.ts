@@ -257,7 +257,7 @@ describe('PaymentSettingsService (réglages des parcours de paiement)', () => {
     expect(JSON.stringify(view)).not.toMatch(/whsec|sk_test|secret/i);
   });
 
-  it('methodState carte (hors carte) : sans coordonnées d\'affichage → « incomplet »', async () => {
+  it('methodState virement : SANS coordonnées bancaires → « incomplet » (en attente de configuration)', async () => {
     const { service } = makeService();
     const view = await service.methodState({
       type: PaymentMethodType.BANK_TRANSFER,
@@ -266,7 +266,18 @@ describe('PaymentSettingsService (réglages des parcours de paiement)', () => {
       configEnc: null,
     });
     expect(view.state).toBe('incomplete');
-    expect(view.stateReason).toContain('Configuration incomplète');
+    expect(view.stateReason).toContain('En attente de configuration');
+  });
+
+  it('methodState virement : AVEC IBAN → « opérationnel »', async () => {
+    const { service } = makeService();
+    const view = await service.methodState({
+      type: PaymentMethodType.BANK_TRANSFER,
+      isActive: true,
+      config: { iban: 'FR00 0000 0000' },
+      configEnc: null,
+    });
+    expect(view.state).toBe('operational');
   });
 
   // ── disponibilité technique du traitement carte (GO §5 sans simulateur
@@ -410,7 +421,7 @@ describe('PaymentSettingsService (réglages des parcours de paiement)', () => {
     expect(JSON.stringify(view)).not.toMatch(/whsec|sk_test|enc:/);
   });
 
-  it('methodState CARD : Stripe non vérifié sans simulateur → « incomplet » (jamais « opérationnel »)', async () => {
+  it('methodState CARD : Stripe non vérifié sans simulateur → « en attente de configuration » (jamais « opérationnel »)', async () => {
     const { service } = makeService(
       {
         id: 'singleton',
@@ -423,6 +434,9 @@ describe('PaymentSettingsService (réglages des parcours de paiement)', () => {
     delete process.env.PAYMENT_SIMULATOR_ENABLED;
     const view = await service.methodState(cardMethod);
     expect(view.state).toBe('incomplete');
+    // CHANTIER C — la carte reste dans les paramètres admin mais son état est
+    // explicitement « en attente de configuration » (aucun prestataire).
+    expect(view.stateReason).toContain('En attente de configuration');
     expect(view.stateReason).toContain('identité marchande non vérifiée');
   });
 });

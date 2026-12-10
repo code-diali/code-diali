@@ -1,7 +1,14 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuditEntry, AuditPage, listAudit } from '@/lib/api';
+import {
+  DEFAULT_AUDIT_FILTERS,
+  initialAuditPlanState,
+  planAuditLoad,
+  type AuditFilters,
+  type AuditPlanState,
+} from '@/lib/audit-log-loader';
 import { useAdminSession } from '@/lib/session';
 import { useToast } from '@/components/toast';
 import { AppShell } from '@/components/app-shell';
@@ -74,35 +81,84 @@ export default function ManagerJournalPage() {
   const { phase, me, token } = useAdminSession();
   const toast = useToast();
   const [data, setData] = useState<AuditPage | null>(null);
-  const [resourceType, setResourceType] = useState('');
-  const [action, setAction] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [resourceType, setResourceType] = useState(DEFAULT_AUDIT_FILTERS.resourceType);
+  const [action, setAction] = useState(DEFAULT_AUDIT_FILTERS.action);
+  const [page, setPage] = useState(1);
 
-  const load = (t: string, page: number) =>
-    listAudit(t, {
-      page,
-      perPage: PER_PAGE,
-      resourceType: resourceType || undefined,
-      action: action || undefined,
-    });
+  /**
+   * Planificateur de chargement (module pur `audit-log-loader`) : il décide
+   * QUAND une requête doit partir. Le plan état→clé est mémorisé dans une ref
+   * pour que deux rendus successifs ne déclenchent PAS deux appels identiques
+   * (pas de boucle, pas de requête redondante).
+   */
+  const planRef = useRef<AuditPlanState>(initialAuditPlanState());
 
-  async function refresh(page: number) {
-    const r = await load(token, page);
-    if (!r.ok) {
-      toast.error('Impossible de charger le journal.');
-      return;
-    }
-    setData(r.data as AuditPage);
-  }
+  const filters: AuditFilters = useMemo(
+    () => ({ resourceType, action }),
+    [resourceType, action],
+  );
+
+  /** Exécute le plan : une requête au maximum, et jamais si la session n'est pas prête. */
+  const runPlan = useCallback(
+    async (force = false) => {
+      const plan = planAuditLoad(planRef.current, {
+        phase,
+        token,
+        filters,
+        page,
+        perPage: PER_PAGE,
+        force,
+      });
+      planRef.current = plan.state;
+      if (!plan.request) return;
+
+      setLoading(true);
+      setError(null);
+      const r = await listAudit(token, {
+        page: plan.request.page,
+        perPage: plan.request.perPage,
+        resourceType: plan.request.resourceType,
+        action: plan.request.action,
+      });
+      setLoading(false);
+      if (!r.ok) {
+        setError(
+          r.status === 0
+            ? 'Impossible de joindre le serveur — réessayez.'
+            : 'Impossible de charger le journal — réessayez.',
+        );
+        toast.error('Impossible de charger le journal.');
+        return;
+      }
+      setData(r.data as AuditPage);
+    },
+    [phase, token, filters, page, toast],
+  );
+
+  /**
+   * CHARGEMENT INITIAL — le correctif du symptôme « journal vide à
+   * l'ouverture ». L'effet dépend désormais de `phase` (la session admin) :
+   * quand elle passe à 'ready', le journal se charge, SANS interaction.
+   * Le planificateur (module pur) garantit qu'un seul appel part, et qu'un
+   * changement de filtre / de page en déclenche un nouveau.
+   */
+  useEffect(() => {
+    void runPlan();
+  }, [runPlan]);
 
   const totalPages = useMemo(() => {
     if (!data || data.total === 0) return 0;
     return Math.max(1, Math.ceil(data.total / data.perPage));
   }, [data]);
 
-  useEffect(() => {
-    if (phase === 'ready') void refresh(1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resourceType, action]);
+  /** Un changement de filtre ou de page repart de la page 1 (sauf pagination). */
+  const changeFilter = (next: Partial<AuditFilters>) => {
+    setPage(1);
+    setResourceType(next.resourceType ?? resourceType);
+    setAction(next.action ?? action);
+  };
 
   if (phase === 'loading') {
     return (
@@ -131,21 +187,59 @@ export default function ManagerJournalPage() {
 
         <div className="row mb">
           <Field label="Type de ressource">
-            <Select value={resourceType} onChange={(e) => setResourceType(e.target.value)} className="select-sm">
+            <Select
+              value={resourceType}
+              onChange={(e) => changeFilter({ resourceType: e.target.value })}
+              className="select-sm"
+            >
               <option value="">Tous</option>
               <option value="user">user</option>
               <option value="product">product</option>
               <option value="server">server</option>
+              <option value="order">order</option>
+              <option value="paymentMethod">paymentMethod</option>
+              <option value="walletTransaction">walletTransaction</option>
             </Select>
           </Field>
           <Field label="Action">
-            <Input value={action} placeholder="ex. user.promote" onChange={(e) => setAction(e.target.value)} className="input-sm" />
+            <Input
+              value={action}
+              placeholder="ex. user.promote"
+              onChange={(e) => changeFilter({ action: e.target.value })}
+              className="input-sm"
+            />
           </Field>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={loading}
+            onClick={() => void runPlan(true)}
+            title="Recharger le journal"
+          >
+            {loading ? 'Chargement…' : 'Rafraîchir'}
+          </Button>
           {data && <span className="muted cell-sub" style={{ paddingBottom: 10 }}>{data.total} entrée(s)</span>}
         </div>
 
-        {data?.items.length === 0 ? (
-          <EmptyState>Aucune entrée.</EmptyState>
+        {error && (
+          <div className="alert error" role="alert">
+            {error}{' '}
+            <button type="button" className="alert-retry" onClick={() => void runPlan(true)}>
+              Réessayer
+            </button>
+          </div>
+        )}
+
+        {loading && !data ? (
+          <p className="muted" role="status">
+            Chargement du journal…
+          </p>
+        ) : data?.items.length === 0 ? (
+          <EmptyState>
+            {error
+              ? 'Aucun journal affiché pour le moment.'
+              : 'Aucune entrée pour ces filtres.'}
+          </EmptyState>
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -179,8 +273,8 @@ export default function ManagerJournalPage() {
           <Button
             size="sm"
             variant="secondary"
-            disabled={!data || data.page <= 1}
-            onClick={() => data && refresh(data.page - 1)}
+            disabled={!data || data.page <= 1 || loading}
+            onClick={() => setPage(Math.max(1, (data?.page ?? 1) - 1))}
           >
             ← Précédent
           </Button>
@@ -190,8 +284,8 @@ export default function ManagerJournalPage() {
           <Button
             size="sm"
             variant="secondary"
-            disabled={!data || data.page >= totalPages}
-            onClick={() => data && refresh(data.page + 1)}
+            disabled={!data || data.page >= totalPages || loading}
+            onClick={() => setPage((data?.page ?? 1) + 1)}
           >
             Suivant →
           </Button>

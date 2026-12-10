@@ -1,26 +1,35 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  apiError,
   createOrderCardPayment,
+  declareOrderTransfer,
   fetchMe,
   formatCents,
   getMyInvoice,
   getMyOrder,
   getPaymentCapabilities,
   getSessionToken,
+  listMyOrderTransfers,
   listMyOrders,
+  listPaymentMethods,
   ORDER_STATUS_LABEL,
   ORDER_STATUS_TONE,
   payMyOrderWithWallet,
   setMyOrderRenewal,
+  TRANSFER_STATUS_LABEL,
+  TRANSFER_STATUS_TONE,
   type InvoiceDetail,
   type Me,
   type OrderDetail,
   type OrderListPage,
+  type OrderTransferRequest,
   type PaymentCapabilities,
+  type PublicPaymentMethod,
 } from '@/lib/api';
+import { isTransferMethodType, transferLines } from '@/lib/transfer-config';
 import { AppShell } from '@/components/app-shell';
 import { CLIENT_NAV } from '@/config/nav';
 import { useToast } from '@/components/toast';
@@ -29,6 +38,7 @@ import {
   Button,
   EmptyState,
   Field,
+  Input,
   PageIntro,
   PageLoading,
   Panel,
@@ -66,6 +76,15 @@ export default function ClientOrdersPage() {
   // Fail-closed : `caps === null` (chargement OU échec de lecture) = aucun
   // moyen présupposé autorisé. Le serveur re-gate l'opération de toute façon.
   const [caps, setCaps] = useState<PaymentCapabilities | null>(null);
+  // ChANTIER C — règlement d'une commande par virement bancaire : historique
+  // des déclarations du client + formulaire de déclaration (référence
+  // OBLIGATOIRE, justificatif facultatif). Aucun droit n'est ouvert par la
+  // déclaration : seule la validation de l'équipe confirme le règlement.
+  const [transfers, setTransfers] = useState<OrderTransferRequest[] | null>(null);
+  const [transferRef, setTransferRef] = useState('');
+  const [transferProof, setTransferProof] = useState<File | null>(null);
+  const [declaring, setDeclaring] = useState(false);
+  const [transferMethod, setTransferMethod] = useState<PublicPaymentMethod | null>(null);
 
   const load = useCallback(
     async (t: string, p: number, st: string) => {
@@ -87,6 +106,7 @@ export default function ClientOrdersPage() {
     async (t: string, id: string) => {
       setDetail(null);
       setInvoice(null);
+      setTransfers(null);
       setDetailLoading(true);
       window.history.replaceState(
         null,
@@ -102,6 +122,10 @@ export default function ClientOrdersPage() {
         return;
       }
       setDetail(r.data);
+      // ChANTIER C — historique des déclarations de virement de CETTE commande
+      // (isolation portée par l'API : 404 si la commande n'est pas à nous).
+      const tr = await listMyOrderTransfers(t, id);
+      if (tr.ok) setTransfers(tr.data ?? []);
     },
     [toast],
   );
@@ -144,6 +168,54 @@ export default function ClientOrdersPage() {
       alive = false;
     };
   }, []);
+
+  // ChANTIER C — moyen de virement ACTIF (config PUBLIQUE : coordonnées
+  // bancaires saisies par l'administration). Source UNIQUE des coordonnées
+  // affichées au client — aucun IBAN en dur dans l'IHM.
+  useEffect(() => {
+    let alive = true;
+    void listPaymentMethods().then((res) => {
+      if (!alive || !res.ok || !Array.isArray(res.data)) return;
+      const methods = res.data as PublicPaymentMethod[];
+      const bank = methods.find((m) => isTransferMethodType(m.type)) ?? null;
+      setTransferMethod(bank);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ChANTIER C — déclaration du virement : référence OBLIGATOIRE +
+   * justificatif facultatif. La demande part en `PENDING` : la commande reste
+   * `PENDING_PAYMENT` et AUCUN droit n'est ouvert tant que l'équipe n'a pas
+   * confirmé l'encaissement.
+   */
+  const declareTransfer = useCallback(async () => {
+    if (!detail) return;
+    const ref = transferRef.trim();
+    if (ref.length < 3) {
+      toast.error('Référence de virement requise (3 caractères minimum).');
+      return;
+    }
+    setDeclaring(true);
+    const r = await declareOrderTransfer(token, detail.id, {
+      reference: ref,
+      proof: transferProof,
+    });
+    setDeclaring(false);
+    if (!r.ok) {
+      toast.error(apiError(r, 'Déclaration du virement impossible.'));
+      return;
+    }
+    setTransferRef('');
+    setTransferProof(null);
+    toast.ok(
+      'Déclaration enregistrée — le règlement est en attente de vérification par notre équipe.',
+    );
+    const tr = await listMyOrderTransfers(token, detail.id);
+    if (tr.ok) setTransfers(tr.data ?? []);
+  }, [detail, token, toast, transferRef, transferProof]);
 
   const changeStatus = (v: string) => {
     setStatus(v);
@@ -266,6 +338,11 @@ export default function ClientOrdersPage() {
   }
 
   const showDetail = detailLoading || detail !== null;
+  // CHANTIER C — la commande a-t-elle été réglée par VIREMENT ? (le moyen
+  // choisi est un type PUBLIC connu du client) : le formulaire de déclaration
+  // n'est proposé que pour une commande réellement réglée par virement — une
+  // commande payée par solde n'affiche JAMAIS de parcours virement.
+  const orderIsTransfer = isTransferMethodType(detail?.paymentMethod?.type);
 
   return (
     <AppShell me={me} nav={CLIENT_NAV} tenant={{ label: 'Espace client' }} activeHref="/client/commandes">
@@ -460,6 +537,114 @@ export default function ClientOrdersPage() {
                 </ol>
               )}
             </Panel>
+
+            {/* ChANTIER C — règlement par virement bancaire de CETTE commande :
+                coordonnées configurées par l'administration, historique des
+                déclarations et formulaire de déclaration. La commande reste
+                `PENDING_PAYMENT` tant que l'équipe n'a pas confirmé. */}
+            {(orderIsTransfer || (transfers && transfers.length > 0)) && (
+              <Panel title="Règlement par virement bancaire">
+                {transferMethod && transferLines(transferMethod.config).length > 0 && (
+                  <div className="store-success-card" style={{ marginBottom: 12 }}>
+                    <p style={{ margin: '0 0 6px' }}>
+                      <b>Coordonnées bancaires</b>
+                    </p>
+                    {transferLines(transferMethod.config).map((l) => (
+                      <p key={l} className="muted" style={{ margin: '2px 0', fontSize: 13 }}>
+                        {l}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {transfers && transfers.length > 0 && (
+                  <div className="table-wrap" style={{ marginBottom: 12 }}>
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Déclarée le</th>
+                          <th>Référence</th>
+                          <th>Montant</th>
+                          <th>Statut</th>
+                          <th>Commentaire</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {transfers.map((tr) => (
+                          <tr key={tr.id}>
+                            <td className="nowrap">{new Date(tr.createdAt).toLocaleString()}</td>
+                            <td className="nowrap mono">{tr.reference}</td>
+                            <td className="nowrap">
+                              {formatCents(tr.amountCents)} {tr.currency}
+                            </td>
+                            <td className="nowrap">
+                              <Badge tone={TRANSFER_STATUS_TONE[tr.status] ?? 'neutral'}>
+                                {TRANSFER_STATUS_LABEL[tr.status] ?? tr.status}
+                              </Badge>
+                              {tr.bankRef && (
+                                <div className="muted mono" style={{ fontSize: 12 }}>
+                                  encaissement {tr.bankRef}
+                                </div>
+                              )}
+                            </td>
+                            <td className="muted">
+                              {tr.comment ?? '—'}
+                              {tr.decidedAt && (
+                                <div style={{ fontSize: 12 }}>
+                                  traitée le {new Date(tr.decidedAt).toLocaleString()}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {detail.status === 'PENDING_PAYMENT' && orderIsTransfer ? (
+                  <form
+                    onSubmit={(e: FormEvent) => {
+                      e.preventDefault();
+                      void declareTransfer();
+                    }}
+                  >
+                    <Field label="Référence de votre virement" htmlFor="tr-ref">
+                      <Input
+                        id="tr-ref"
+                        value={transferRef}
+                        onChange={(e) => setTransferRef(e.target.value)}
+                        placeholder="Référence portée sur votre virement"
+                      />
+                    </Field>
+                    <Field
+                      label="Justificatif (facultatif)"
+                      htmlFor="tr-proof"
+                    >
+                      <input
+                        id="tr-proof"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,application/pdf"
+                        onChange={(e) => setTransferProof(e.target.files?.[0] ?? null)}
+                      />
+                    </Field>
+                    <Button type="submit" disabled={declaring}>
+                      {declaring ? 'Envoi…' : 'Déclarer mon virement'}
+                    </Button>
+                    <p className="muted cell-sub" style={{ marginTop: 6 }}>
+                      La déclaration enregistre votre référence : le règlement n&apos;est
+                      confirmé qu&apos;après vérification de l&apos;encaissement par notre
+                      équipe (délai habituel : le jour ouvré). Aucun accès n&apos;est
+                      ouvert avant cette confirmation.
+                    </p>
+                  </form>
+                ) : (
+                  <p className="muted" style={{ margin: 0 }}>
+                    Cette commande n&apos;est plus en attente de règlement par virement.
+                  </p>
+                )}
+              </Panel>
+            )}
 
             <Panel title="Détail">
               <ul style={{ listStyle: 'none', padding: 0, margin: 0, fontSize: 14 }}>
