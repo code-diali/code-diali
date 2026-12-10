@@ -76,6 +76,8 @@ describe('Règlement d’une commande par virement bancaire (e2e, Chantier C)', 
 
   const requestIds: string[] = [];
   const proofPaths: string[] = [];
+  /** Commandes créées à la volée (tests d'unicité) — supprimées en fin de suite. */
+  const extraOrderIds: string[] = [];
 
   const mailTransportStub = { sendMail: jest.fn().mockResolvedValue(undefined) };
   const mailFactoryStub = {
@@ -291,6 +293,7 @@ describe('Règlement d’une commande par virement bancaire (e2e, Chantier C)', 
               aliceCardOrderId,
               alicePaidOrderId,
               bobOrderId,
+              ...extraOrderIds,
             ],
           },
         },
@@ -411,7 +414,13 @@ describe('Règlement d’une commande par virement bancaire (e2e, Chantier C)', 
         { buffer: PNG_1PX, filename: 'virement.png' },
       ).expect(201);
       requestIds.push(res.body.id);
-      expect(res.body.proofFileName).toBe('virement.png');
+      // Le nom STOCKÉ est ALÉATOIRE (`proof-<hex>.<ext>`) : le nom d'origine
+      // du client n'est JAMAIS réutilisé (aucune traversée de chemin possible)
+      // et rien ne trahit le nom qu'il avait choisi.
+      expect(res.body.proofFileName).not.toBe('virement.png');
+      expect(res.body.proofFileName).toMatch(/^proof-[0-9a-f]{16}\.png$/);
+      expect(res.body.proofFileName).not.toContain('/');
+      expect(res.body.proofFileName).not.toContain('\\');
 
       const row = await prisma.orderTransferRequest.findUniqueOrThrow({
         where: { id: res.body.id },
@@ -578,7 +587,26 @@ describe('Règlement d’une commande par virement bancaire (e2e, Chantier C)', 
 
     it('D3 — `bankRef` UNIQUE : un encaissement ne finance qu’une seule demande', async () => {
       const bankRef = `BANK-UNIQUE-${uid}`;
-      const first = await declare(aliceToken, aliceOrderId, `VIR-U1-${uid}`).expect(201);
+      // Deux commandes NEUVES : la commande du bloc D2 est déjà RÉGLÉE (une
+      // commande réglée n'accepte plus de déclaration) et la commande du bloc B
+      // porte déjà une demande en attente.
+      const orderA = await createOrder({
+        customerId: aliceCustomerId,
+        email: aliceEmail,
+        paymentMethodId: transferMethodId,
+        paymentMethodName: transferMethodName,
+        amountCents: 1700,
+      });
+      const orderB = await createOrder({
+        customerId: aliceCustomerId,
+        email: aliceEmail,
+        paymentMethodId: transferMethodId,
+        paymentMethodName: transferMethodName,
+        amountCents: 1800,
+      });
+      extraOrderIds.push(orderA, orderB);
+
+      const first = await declare(aliceToken, orderA, `VIR-U1-${uid}`).expect(201);
       requestIds.push(first.body.id);
       await request(app.getHttpServer())
         .post(`/${GlobalPrefix}/store/admin/order-transfer-requests/${first.body.id}/accept`)
@@ -587,7 +615,7 @@ describe('Règlement d’une commande par virement bancaire (e2e, Chantier C)', 
         .expect(201);
 
       // Seconde commande, MÊME encaissement → refus + rollback complet.
-      const second = await declare(aliceToken, aliceOrder2Id, `VIR-U2-${uid}`).expect(201);
+      const second = await declare(aliceToken, orderB, `VIR-U2-${uid}`).expect(201);
       requestIds.push(second.body.id);
       await request(app.getHttpServer())
         .post(`/${GlobalPrefix}/store/admin/order-transfer-requests/${second.body.id}/accept`)
@@ -601,7 +629,7 @@ describe('Règlement d’une commande par virement bancaire (e2e, Chantier C)', 
       expect(row.status).toBe('PENDING');
       expect(row.bankRef).toBeNull();
       // La commande reste payable (aucun demi-état committé).
-      expect(await orderStatus(aliceOrder2Id)).toBe(OrderStatus.PENDING_PAYMENT);
+      expect(await orderStatus(orderB)).toBe(OrderStatus.PENDING_PAYMENT);
     });
   });
 
