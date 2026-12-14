@@ -305,7 +305,7 @@ export function StoreSettingsDrawer({
             />
             {isStatic && (
               <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-                Pour un build static, Coolify exige le slash de tête : <b>/dist</b>, pas « dist » (sinon erreur 422).
+                Pour un build static, le panneau exige le slash de tête : <b>/dist</b>, pas « dist » (sinon erreur 422).
               </div>
             )}
           </Field>

@@ -78,32 +78,32 @@ export function buildRoadmap(product: ProductAdmin): RoadmapSection[] {
   const deployItems: RoadmapItem[] = deployable
     ? [
         serveName
-          ? { status: 'ok', label: `Module de déploiement : ${serveName}`, hint: `${isPerClient ? 'B · projet client dédié — une app par client sur Coolify.' : 'A · projet partagé — app configurée dans un projet commun.'}`, tab: 'general' }
-          : { status: 'error', label: 'Aucun module de déploiement sur le pack', hint: 'Sans module (→ serveur Coolify), aucune app ne sera créée.', tab: 'general' },
+          ? { status: 'ok', label: `Module de déploiement : ${serveName}`, hint: `${isPerClient ? 'B · projet client dédié — une app par client sur le panneau d’hébergement.' : 'A · projet partagé — app configurée dans un projet commun.'}`, tab: 'general' }
+          : { status: 'error', label: 'Aucun module de déploiement sur le pack', hint: 'Sans module (→ serveur d’hébergement), aucune app ne sera créée.', tab: 'general' },
         serverHostname
-          ? { status: 'ok', label: 'Serveur Coolify configuré', hint: serverHostname }
-          : { status: 'error', label: 'Serveur Coolify non configuré', hint: 'L’app ne peut pas être créée sans serveur sur le module.', tab: 'provisioning' },
+          ? { status: 'ok', label: 'Serveur d’hébergement configuré', hint: serverHostname }
+          : { status: 'error', label: 'Serveur d’hébergement non configuré', hint: 'L’app ne peut pas être créée sans serveur sur le module.', tab: 'provisioning' },
         isPerClient
           ? { status: 'ok', label: 'Module type B', hint: 'Matching « Plan Gratuit » : une app dédiée par client.' }
           : { status: 'info', label: 'Module type A (projet partagé)', hint: 'App créée dans un projet commun — à réserver aux cas adaptés.' },
         repoUrl
           ? { status: 'ok', label: `Repo Git : ${repoUrl}`, tab: 'boutique' }
-          : { status: 'error', label: 'repoUrl absent', hint: 'Indispensable : c’est lui qui déclenche la création de l’app sur Coolify.', tab: 'boutique' },
+          : { status: 'error', label: 'repoUrl absent', hint: 'Indispensable : c’est lui qui déclenche la création de l’app sur le panneau d’hébergement.', tab: 'boutique' },
         branch !== ''
           ? { status: 'ok', label: `Branche : ${branch}`, tab: 'boutique' }
           : { status: 'warn', label: 'Branche vide', hint: 'Va prendre « main » par défaut. Vérifiez que c’est la bonne.', tab: 'boutique' },
         buildPack
           ? buildPack.toLowerCase() === 'static'
-            ? { status: 'error', label: `Build pack « ${buildPack} » — casserait le build`, hint: `Le stack « static » de Coolify ne build PAS (page vide). Recette qui marche : ${DEFAULT_STATIC_DIR ? 'nixpacks' : 'nixpacks'} + cocher « Publier en statique » + publishDirectory ${DEFAULT_STATIC_DIR}.`, tab: 'boutique' }
+            ? { status: 'error', label: `Build pack « ${buildPack} » — casserait le build`, hint: `Le stack « static » ne build PAS (page vide). Recette qui marche : ${DEFAULT_STATIC_DIR ? 'nixpacks' : 'nixpacks'} + cocher « Publier en statique » + publishDirectory ${DEFAULT_STATIC_DIR}.`, tab: 'boutique' }
             : { status: 'ok', label: `Build pack : ${buildPack}`, hint: isStatic ? 'Le build (nixpacks) est ensuite servi en statique — combinaison validée.' : 'Nixpacks/autre — sert un serveur applicatif.', tab: 'boutique' }
           : { status: 'warn', label: 'Build pack vide', hint: 'Prend « nixpacks » par défaut.', tab: 'boutique' },
         // ★ Le cœur du bug « Deploy my GitHub App » : cocher « Publier en statique »
-        // requiert un répertoire de publication au format exigé par Coolify.
+        // requiert un répertoire de publication au format exigé par le panneau.
         isStatic ? (
           !publishDir
             ? { status: 'error', label: `« Publier en statique » coché mais dossier de publication vide`, hint: `Sans publishDirectory, l’app ne sera pas servie (vide). Mettez ${DEFAULT_STATIC_DIR} pour une SPA Vite.`, tab: 'boutique' }
             : !publishDir.startsWith('/')
-              ? { status: 'error', label: `Répertoire « ${publishDir} » invalide`, hint: `Coolify exige un slash de tête (422) : utilisez « /${publishDir.replace(/^\/+/, '')} », par ex. ${DEFAULT_STATIC_DIR}.`, tab: 'boutique' }
+              ? { status: 'error', label: `Répertoire « ${publishDir} » invalide`, hint: `Le panneau exige un slash de tête (422) : utilisez « /${publishDir.replace(/^\/+/, '')} », par ex. ${DEFAULT_STATIC_DIR}.`, tab: 'boutique' }
               : { status: 'ok', label: `Répertoire de publication : ${publishDir}`, hint: 'Appelé à être servie en statique après le build nixpacks.', tab: 'boutique' }
         ) : publishDir ? (
           { status: 'warn', label: `publishDirectory défini (${publishDir}) mais « Publier en statique » non coché`, hint: 'Cohérence : un répertoire de publication sert surtout un build statique servi tel quel.', tab: 'boutique' }

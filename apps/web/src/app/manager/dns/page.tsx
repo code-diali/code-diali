@@ -455,7 +455,7 @@ export default function ManagerDnsPage() {
             <div className="muted" style={{ fontSize: 13.5, marginTop: 10 }}>
               Les clients choisissent librement un sous-domaine sous{' '}
               <strong style={{ color: 'var(--text-primary)' }}>{settings.rootDomain.name}</strong> (CNAME →{' '}
-              {settings.rootDomain.cnameTarget ?? 'hostname Coolify'}, proxy Cloudflare actif).
+              {settings.rootDomain.cnameTarget ?? 'hostname du panneau'}, proxy Cloudflare actif).
             </div>
           )}
         </Panel>

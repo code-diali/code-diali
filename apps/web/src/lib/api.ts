@@ -30,7 +30,7 @@ export interface UserAdmin {
   name?: string | null;
   role: string;
   isActive: boolean;
-  // Phase 13 — projet Coolify dédié (Module B)
+  // Phase 13 - projet d’hébergement dédié (Module B)
   clientProject?: { id: string; name: string; projectUuid: string } | null;
 }
 
@@ -1015,7 +1015,7 @@ export const sendTestMail = (t: string, to: string) =>
   apiJson('/api/admin/mail/test', t, { method: 'POST', body: JSON.stringify({ to }) });
 
 // ── Phase 7ter (ADR-024) — gestion admin Serveurs & Produits ─────────────────
-export type PanelProvider = 'NONE' | 'HESTIA' | 'COOLIFY' | string;
+export type PanelProvider = 'NONE' | 'HESTIA' | 'COOLIFY' | 'DOKPLOY' | string;
 export interface ServerAdmin {
   id: string;
   name: string;
@@ -1039,7 +1039,7 @@ export interface ServerAdmin {
   panelVerifiedAt?: string | null;
   panelOk?: boolean | null;
   panelDetail?: string | null;
-  // Cibles Coolify (Phase 12) : projet + serveur de déploiement (uuid).
+  // Cibles du panneau (Phase 12) : projet + serveur de déploiement (uuid).
   coolifyProjectUuid?: string | null;
   coolifyServerUuid?: string | null;
   // Métriques annoncées (Phase 9bis) — auto-détectées via le panneau quand c'est
@@ -1223,7 +1223,7 @@ export interface ServerPatch {
   apiBaseUrl?: string | null;
   apiUser?: string | null;
   apiToken?: string;
-  // Cibles Coolify (Phase 12) : projet + serveur dans lesquels déployer
+  // Cibles du panneau (Phase 12) : projet + serveur dans lesquels déployer
   // (uuid). undefined = inchangé, '' = effacer → projet/serveur par défaut.
   coolifyProjectUuid?: string | null;
   coolifyServerUuid?: string | null;
@@ -1244,7 +1244,7 @@ export const deleteServer = (t: string, id: string) =>
 // Phase 8 (ADR-025): sonde de connectivité réelle d'un serveur (ADMIN).
 export const checkServer = (t: string, id: string) =>
   apiJson(`/api/servers/${id}/check`, t, { method: 'POST' });
-// Phase 9 (ADR-010): vérification de l'API du panneau serveur (Hestia/Coolify).
+// Phase 9 (ADR-010): vérification de l'API du panneau serveur (Hestia / Coolify / Dokploy).
 export const verifyServerPanel = (t: string, id: string) =>
   apiJson(`/api/servers/${id}/panel-verify`, t, { method: 'POST' });
 // ── Phase 3 — DNS & Cloudflare (ADMIN) ───────────────────────────────────────
@@ -2335,7 +2335,7 @@ export const resolveClosureRequest = (
     body: JSON.stringify(note ? { status, note } : { status }),
   });
 
-// ═══ Phase 10bis — Déploiement GitHub → Coolify ══════════════════════════════
+// ═══ Phase 10bis — Déploiement GitHub → panneau d'hébergement ════════════════
 export interface GithubRepo {
   fullName: string; // "owner/repo"
   defaultBranch: string;
@@ -2351,7 +2351,7 @@ export type DeploymentStatus =
   | 'DEPLOYING'
   | 'ACTIVE'
   | 'FAILED';
-/** Build packs Coolify proposés dans l'UI (mode URL collée, Phase 10bis.5). */
+/** Build packs proposés dans l'UI (mode URL collée, Phase 10bis.5). */
 export const BUILD_PACKS = ['nixpacks', 'dockerfile', 'dockercompose', 'static'] as const;
 export type BuildPack = (typeof BUILD_PACKS)[number];
 export interface Deployment {
@@ -2362,9 +2362,9 @@ export interface Deployment {
   repoFullName: string;
   /** URL git collée (mode URL) — null en mode GitHub lié. */
   repoUrl?: string | null;
-  /** Build pack envoyé à Coolify (affichage liste). */
+  /** Build pack envoyé au panneau (affichage liste). */
   buildPack?: string | null;
-  /** Nom de l'application côté Coolify (mode URL, modifiable par le client). */
+  /** Nom de l'application côté panneau (mode URL, modifiable par le client). */
   appName?: string | null;
   branch: string;
   status: DeploymentStatus;
@@ -2374,7 +2374,7 @@ export interface Deployment {
   fqdn?: string | null;
   createdAt: string;
   updatedAt: string;
-  /** Références masquées — jamais l'UUID Coolify ni l'adresse du serveur. */
+  /** Références masquées - jamais l'UUID de l'app chez le panneau ni l'adresse du serveur. */
   server?: { id: string; name: string } | null;
 }
 /** Résultat de la détection automatique d'une URL (Phase 10bis.5). */
@@ -2435,7 +2435,7 @@ export interface ClientDeploymentsPayload {
  *  produit → pack → module A/B). Aucun `serviceId` — la table Service est supprimée.
  *  Phase 16 : les champs de build sont PRÉ-REMPLIS depuis `codediali.toml` /
  *  `netlify.toml` / détection serveur (jamais autoritaires venant du client) —
- *  le serveur les re-déduit et les applique à Coolify. */
+ *  le serveur les re-déduit et les applique au panneau. */
 export const createDeployment = (
   t: string,
   dto: {
@@ -2562,7 +2562,7 @@ export const updateDeploymentModule = (t: string, id: string, dto: DeploymentMod
   apiJson(`/api/admin/deployment-modules/${id}`, t, { method: 'PATCH', body: JSON.stringify(dto) });
 export const deleteDeploymentModule = (t: string, id: string) =>
   apiJson(`/api/admin/deployment-modules/${id}`, t, { method: 'DELETE' });
-/** Liste LIVE des projets Coolify du serveur du module (choix du projet partagé A). */
+/** Liste LIVE des projets du panneau du serveur du module (choix du projet partagé A). */
 export const listDeploymentModuleProjects = (t: string, id: string) =>
   apiJson(`/api/admin/deployment-modules/${id}/projects`, t);
 

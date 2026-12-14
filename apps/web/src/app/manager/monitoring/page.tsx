@@ -124,8 +124,8 @@ export default function ManagerMonitoringPage() {
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <PageIntro
             eyebrow="Monitoring"
-            title="Projets Coolify — Consommation"
-            sub="Agrégation offline des ressources (RAM/CPU/Disque) par projet Coolify. Trié par consommation totale décroissante. Badges d'alerte si les limites du pack sont dépassées."
+            title="Projets d’hébergement - Consommation"
+            sub="Agrégation offline des ressources (RAM/CPU/Disque) par projet d’hébergement. Trié par consommation totale décroissante. Badges d'alerte si les limites du pack sont dépassées."
           />
           <Button onClick={refresh} disabled={loading}>
             {loading ? 'Chargement…' : 'Actualiser'}
@@ -140,7 +140,7 @@ export default function ManagerMonitoringPage() {
             <div className="muted text-sm" style={{ marginTop: '0.25rem' }}>
               L'app fonctionne, mais sa limite RAM/CPU n'est pas posée sur le conteneur. Cliquez
               « Réappliquer » pour re-poser les limites sans redéploiement ni interruption du service client.
-              Retry non automatique (anti-spam API Coolify) ; la ré-application pose un cooldown de 60 s.
+              Retry non automatique (anti-spam API du panneau) ; la ré-application pose un cooldown de 60 s.
             </div>
             <div className="table-wrap" style={{ marginTop: '0.75rem' }}>
               <table className="table">

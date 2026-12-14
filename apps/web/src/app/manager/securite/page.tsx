@@ -21,7 +21,7 @@ const FLAGS: FlagDef[] = [
   { key: 'oauthGithubEnabled', label: 'Connexion GitHub', desc: 'Bouton « Continuer avec GitHub ».', tone: 'info' },
   { key: 'mfaRequiredForAdmins', label: 'MFA obligatoire pour les admins', desc: "Un administrateur sans double authentification est invité à l'activer avant de se connecter.", tone: 'ok' },
   { key: 'selfRegistrationEnabled', label: 'Inscription à la commande', desc: "Autorise la création d'un compte au moment de passer commande.", tone: 'warn' },
-  { key: 'deployEnabled', label: 'Déploiements GitHub → Coolify', desc: "Active l'autodétection des dépôts et le déploiement (Phase 10bis).", tone: 'violet' },
+  { key: 'deployEnabled', label: 'Déploiements GitHub', desc: "Active l'autodétection des dépôts et le déploiement (Phase 10bis).", tone: 'violet' },
 ];
 
 const ss = {

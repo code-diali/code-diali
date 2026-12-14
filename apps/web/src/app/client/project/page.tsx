@@ -56,7 +56,7 @@ interface EnvRow {
  * - Sinon → config de build pré-remplie depuis codediali.toml / netlify.toml /
  *   détection serveur (jamais autoritaire venant du client), éditée sur une
  *   page de build professionnelle → « Déployer » → /client.
- * L'infrastructure (hostname/token Coolify) n'est jamais exposée.
+ * L'infrastructure (hostname/token du panneau) n'est jamais exposée.
  */
 export default function ClientProjectPage() {
   const router = useRouter();

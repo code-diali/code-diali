@@ -23,7 +23,7 @@ import {
  *  - l'état affiché est l'état RÉEL observé (PENDING / APPLIED / FAILED), pas
  *    une intention : la page se resynchronise tant qu'un basculement est en
  *    cours (polling 3 s) ;
- *  - en mode géré (Coolify), la page est informative et n'expose aucune action.
+ *  - en mode géré (panneau), la page est informative et n'expose aucune action.
  */
 
 const PORT_MIN = 1024;
@@ -198,7 +198,7 @@ export default function PortsPage() {
                 <b>Mode d’installation</b>
                 <div className="row" style={{ gap: 6 }}>
                   <Badge tone={v.mode === 'standalone' ? 'ok' : 'neutral'}>
-                    {v.mode === 'standalone' ? 'Autonome' : 'Géré (Coolify)'}
+                    {v.mode === 'standalone' ? 'Autonome' : 'Géré (panneau)'}
                   </Badge>
                   <Badge tone={state?.status ? STATUS_TONE[state.status] : 'neutral'}>
                     {state ? STATUS_LABEL[state.status] : '—'}
@@ -213,7 +213,7 @@ export default function PortsPage() {
                 </p>
                 {!editable && (
                   <Alert tone="info" title="Mode géré — aucune action possible">
-                    Le déploiement Coolify ne démarre aucun proxy autonome : le port d’écoute interne
+                    Le déploiement sur le panneau ne démarre aucun proxy autonome : le port d'écoute interne
                     n’est ni modifiable ni piloté par cette page. Le basculement n’est possible que
                     sur une installation autonome confirmée par son marqueur.
                   </Alert>

@@ -189,7 +189,7 @@ function ClientSpace() {
   const [tSubject, setTSubject] = useState('');
   const [tBody, setTBody] = useState('');
 
-  // Déploiements GitHub → Coolify (Phase 10bis) — panneau masqué si désactivé.
+  // Déploiements GitHub → panneau d'hébergement (Phase 10bis) - panneau masqué si désactivé.
   const [deployEnabled, setDeployEnabled] = useState(false);
   const [github, setGithub] = useState<GithubLinkStatus | null>(null);
   const [repos, setRepos] = useState<GithubRepo[]>([]);
@@ -669,7 +669,7 @@ function ClientSpace() {
 
   /**
    * Suppression d'une app (Phase 13) : confirmation en deux temps, puis
-   * DELETE /client/deployments/:id (app Coolify + CNAME supprimés best-effort,
+   * DELETE /client/deployments/:id (app + CNAME supprimés best-effort,
    * quota libéré). Après suppression, le compteur d'apps du plan baisse.
    */
   async function deleteApp(d: Deployment) {
@@ -991,7 +991,7 @@ function ClientSpace() {
                             <div className="muted" style={{ fontSize: 12.5 }}>{detected.detail}</div>
                           )}
                           <div className="inline-form">
-                            <Field label="Nom de l’app" hint="Nom de l’application côté Coolify.">
+                            <Field label="Nom de l’app" hint="Nom de l’application côté hébergement.">
                               <Input
                                 className="input-sm"
                                 value={depAppName}

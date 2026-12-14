@@ -102,7 +102,7 @@ export default function ManagerPacksPage() {
   const [showModuleForm, setShowModuleForm] = useState(false);
   const [editModuleId, setEditModuleId] = useState<string | null>(null);
   const [m, setM] = useState({ ...EMPTY_MODULE });
-  // Projets Coolify live du module (choix du projet partagé A).
+  // Projets live du panneau du module (choix du projet partagé A).
   const [projects, setProjects] = useState<{ uuid: string; name: string }[]>([]);
   const [projectsBusy, setProjectsBusy] = useState(false);
 
@@ -225,8 +225,12 @@ export default function ManagerPacksPage() {
   }
 
   // ── Modules (Configuration de déploiement) ──────────────────────────────────
-  function coolifyServers(): ServerAdmin[] {
-    return servers.filter((s) => s.panelProvider === 'COOLIFY');
+  /**
+   * Serveurs EXHÉBITANT un moteur de déploiement (Coolify ou Dokploy) : ce sont
+   * les seuls qu'un module peut piloter. HESTIA (SSH) et NONE en sont exclus.
+   */
+  function deploymentPanelServers(): ServerAdmin[] {
+    return servers.filter((s) => s.panelProvider === 'COOLIFY' || s.panelProvider === 'DOKPLOY');
   }
 
   function resetModuleForm() {
@@ -260,15 +264,15 @@ export default function ManagerPacksPage() {
     setM((prev) => ({ ...prev, [name]: v }));
   }
 
-  /** Charge la liste LIVE des projets Coolify du serveur du module (Module A). */
+  /** Charge la liste LIVE des projets du serveur du module (Module A). */
   async function loadLiveProjects() {
     if (!editModuleId || !m.serverId) {
-      return toast.error('Enregistrez d’abord le module avec un serveur Coolify.');
+      return toast.error('Enregistrez d’abord le module avec un serveur d’hébergement.');
     }
     setProjectsBusy(true);
     const r = await listDeploymentModuleProjects(token, editModuleId);
     setProjectsBusy(false);
-    if (!r.ok) return toast.error(apiError(r, 'Impossible de lister les projets Coolify.'));
+    if (!r.ok) return toast.error(apiError(r, 'Impossible de lister les projets du panneau.'));
     const res = r.data as { projects: { uuid: string; name: string }[]; selected: string | null };
     setProjects(res.projects ?? []);
     if (res.selected) {
@@ -281,9 +285,9 @@ export default function ManagerPacksPage() {
   async function handleModuleSave() {
     if (!m.name.trim()) return toast.error('Le nom du module est obligatoire.');
     if (!m.code.trim()) return toast.error('Le code du module est obligatoire (ex : A, B, C…).');
-    if (!m.serverId) return toast.error('Associez le module à un serveur Coolify connecté.');
+    if (!m.serverId) return toast.error('Associez le module à un serveur d’hébergement connecté.');
     if (m.kind === 'SHARED_PROJECT' && !m.sharedProjectUuid) {
-      return toast.error('Module A : choisissez le projet Coolify partagé depuis la liste live.');
+      return toast.error('Module A : choisissez le projet partagé depuis la liste live.');
     }
     const overrideRamMb = m.overrideRamMb.trim() === '' ? null : Number(m.overrideRamMb);
     if (overrideRamMb != null && (!Number.isInteger(overrideRamMb) || overrideRamMb < 1))
@@ -369,7 +373,7 @@ export default function ManagerPacksPage() {
         <PageIntro
           eyebrow="Administration"
           title="Packs (limites de ressources)"
-          sub="Gabarits de ressources assignés aux produits. La RAM + CPU d'un pack ACTIVE sont appliquées à l'app de l'utilisateur lors d'un déploiement sur Coolify."
+          sub="Gabarits de ressources assignés aux produits. La RAM + CPU d'un pack ACTIVE sont appliquées à l'app de l'utilisateur lors d'un déploiement sur le moteur d'hébergement du module."
         >
           <Button
             onClick={() => {
@@ -558,7 +562,7 @@ export default function ManagerPacksPage() {
         <PageIntro
           eyebrow="Configuration de déploiement"
           title="Méthodes / modules (A, B, C…)"
-          sub="Comment les apps client sont regroupées sur Coolify : Module A = toutes les apps dans UN projet partagé (choisi ici) ; Module B = chaque client a SON projet dédié (nommé client-&lt;id&gt;). Les packs ci-dessus sont liés à un module."
+          sub="Comment les apps client sont regroupées sur le moteur d'hébergement : Module A = toutes les apps dans UN projet partagé (choisi ici) ; Module B = chaque client a SON projet dédié (nommé client-&lt;id&gt;). Les packs ci-dessus sont liés à un module."
         >
           <Button variant="secondary" onClick={() => { resetModuleForm(); setShowModuleForm((v) => !v); }}>
             {showModuleForm ? <IconX size={14} /> : <IconPlus size={14} />}
@@ -569,7 +573,7 @@ export default function ManagerPacksPage() {
         {showModuleForm && (
           <Panel
             title={editModuleId ? `Modifier le module (${m.code})` : 'Nouveau module'}
-            sub="Serveur = serveur Coolify connecté du module. Module A : choisissez le projet partagé depuis la liste live après enregistrement."
+            sub="Serveur = serveur d'hébergement connecté du module. Module A : choisissez le projet partagé depuis la liste live après enregistrement."
             className="mb"
           >
             <form
@@ -594,10 +598,10 @@ export default function ManagerPacksPage() {
                   <option value="PER_CLIENT_PROJECT">B — projet dédié par client</option>
                 </Select>
               </Field>
-              <Field label="Serveur Coolify" required>
+              <Field label="Serveur d’hébergement" required>
                 <Select value={m.serverId} onChange={(e) => mfield('serverId', e.target.value)}>
                   <option value="">— choisir —</option>
-                  {coolifyServers().map((s) => (
+                  {deploymentPanelServers().map((s) => (
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                 </Select>
@@ -614,7 +618,7 @@ export default function ManagerPacksPage() {
 
               {m.kind === 'SHARED_PROJECT' ? (
                 <>
-                  <Field label="Projet Coolify partagé (Module A)" hint={editModuleId ? 'Chargez la liste live depuis le serveur du module.' : 'Enregistrez d’abord le module, puis modifiez-le pour choisir le projet.'}>
+                  <Field label="Projet partagé (Module A)" hint={editModuleId ? 'Chargez la liste live depuis le serveur du module.' : 'Enregistrez d’abord le module, puis modifiez-le pour choisir le projet.'}>
                     <div className="row" style={{ gap: 8 }}>
                       <Select
                         value={m.sharedProjectUuid}
@@ -637,7 +641,7 @@ export default function ManagerPacksPage() {
                         type="button"
                         disabled={!editModuleId || projectsBusy}
                         onClick={() => void loadLiveProjects()}
-                        title="Charger la liste live des projets Coolify"
+                        title="Charger la liste live des projets du panneau"
                       >
                         <IconServer size={14} />
                         {projectsBusy ? 'Chargement…' : 'Projets'}

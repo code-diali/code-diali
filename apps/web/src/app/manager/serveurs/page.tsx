@@ -47,6 +47,7 @@ const PANEL_PROVIDERS = [
   { value: 'NONE', label: '— Aucun' },
   { value: 'HESTIA', label: 'Hestia' },
   { value: 'COOLIFY', label: 'Coolify' },
+  { value: 'DOKPLOY', label: 'Dokploy' },
 ];
 // cPanel / DirectAdmin / autres s'ajouteront dans ce sélect quand leurs connecteurs seront prêts.
 
@@ -68,6 +69,8 @@ function panelTone(p: string): 'violet' | 'cyan' | 'neutral' {
     case 'HESTIA':
       return 'violet';
     case 'COOLIFY':
+      return 'cyan';
+    case 'DOKPLOY':
       return 'cyan';
     default:
       return 'neutral';
@@ -137,7 +140,7 @@ function emptyDraft() {
     apiUser: '',
     apiToken: '',
     hasApiToken: false,
-    // Cibles Coolify (Phase 12) : projet + serveur de déploiement (uuid).
+    // Cibles du panneau (Phase 12) : projet + serveur de déploiement (uuid).
     coolifyProjectUuid: '',
     coolifyServerUuid: '',
     // Métriques (Phase 9bis) — auto-détectées via le panneau (Hestia sysinfo),
@@ -222,7 +225,7 @@ export default function ManagerServeursPage() {
       apiBaseUrl: d.apiBaseUrl === '' ? null : d.apiBaseUrl,
       apiUser: d.apiUser === '' ? null : d.apiUser,
       apiToken: d.apiToken === '' ? undefined : d.apiToken,
-      // Cibles Coolify (Phase 12) : '' → effacé (→ cible Coolify par défaut).
+      // Cibles du panneau (Phase 12) : '' → effacé (→ cible par défaut du panneau).
       coolifyProjectUuid: d.coolifyProjectUuid === '' ? null : d.coolifyProjectUuid,
       coolifyServerUuid: d.coolifyServerUuid === '' ? null : d.coolifyServerUuid,
       // Métriques (Phase 9bis) : '' → null ; bande passante = label libre.
@@ -314,7 +317,7 @@ export default function ManagerServeursPage() {
     else toast.error(`Connexion en échec — ${res.probe.detail}`);
   }
 
-  /** Phase 9 (ADR-010) : sonde l'API du panneau (Hestia/Coolify) sur ce serveur. */
+  /** Phase 9 (ADR-010) : sonde l'API du panneau (Hestia / Coolify / Dokploy) sur ce serveur. */
   async function handlePanelVerify(s: ServerAdmin) {
     if (verifying) return;
     setVerifying(s.id);
@@ -374,6 +377,8 @@ export default function ManagerServeursPage() {
       return 'Hestia : utilisateur « api » + clé d’accès, URL du endpoint API (ex. https://host:8083/api/).';
     if (p === 'COOLIFY')
       return 'Coolify : jeton d’accès (Bearer), URL de l’API (ex. https://panel.exemple.com/api/v1).';
+    if (p === 'DOKPLOY')
+      return 'Dokploy : clé d’API (x-api-key), URL de base du panel (ex. https://panel.exemple.com).';
     return '';
   }
 
@@ -817,7 +822,15 @@ export default function ManagerServeursPage() {
                           placeholder={draft.panelProvider === 'HESTIA' ? 'api' : '—'}
                         />
                       </Field>
-                      <Field label={draft.panelProvider === 'HESTIA' ? 'Clé d’accès (jeton)' : 'Jeton d’accès API'}>
+                      <Field
+                        label={
+                          draft.panelProvider === 'HESTIA'
+                            ? 'Clé d’accès (jeton)'
+                            : draft.panelProvider === 'DOKPLOY'
+                              ? 'Clé d’API'
+                              : 'Jeton d’accès API'
+                        }
+                      >
                         <Input
                           type="password"
                           autoComplete="new-password"
@@ -838,28 +851,46 @@ export default function ManagerServeursPage() {
                           </span>
                         </div>
                       )}
-                      {draft.panelProvider === 'COOLIFY' && (
+                      {(draft.panelProvider === 'COOLIFY' || draft.panelProvider === 'DOKPLOY') && (
                         <>
-                          <Field label="Projet Coolify cible (uuid)">
+                          <Field
+                            label={
+                              draft.panelProvider === 'DOKPLOY'
+                                ? 'Projet Dokploy cible (uuid)'
+                                : 'Projet Coolify cible (uuid)'
+                            }
+                          >
                             <Input
                               value={draft.coolifyProjectUuid}
                               onChange={(e) => set('coolifyProjectUuid', e.target.value)}
                               placeholder={draft.coolifyProjectUuid || 'vide = projet partagé du module A (défaut : projet dédié client, module B)'}
                             />
                           </Field>
-                          <Field label="Serveur Coolify cible (uuid)">
-                            <Input
-                              value={draft.coolifyServerUuid}
-                              onChange={(e) => set('coolifyServerUuid', e.target.value)}
-                              placeholder={draft.coolifyServerUuid || 'vide = serveur détecté automatiquement'}
-                            />
-                          </Field>
+                          {draft.panelProvider === 'COOLIFY' && (
+                            <Field label="Serveur Coolify cible (uuid)">
+                              <Input
+                                value={draft.coolifyServerUuid}
+                                onChange={(e) => set('coolifyServerUuid', e.target.value)}
+                                placeholder={draft.coolifyServerUuid || 'vide = serveur détecté automatiquement'}
+                              />
+                            </Field>
+                          )}
                           <div className="srv-field-full">
                             <span className="muted cell-sub" style={{ lineHeight: 1.6 }}>
-                              <b>Serveur (uuid) :</b> laissez vide pour que le serveur soit <b>détecté
-                              automatiquement</b> au déploiement. <b>Projet (uuid) :</b> vide = projet
-                              partagé du module A ; le module B (projet dédié par client) reste le
-                              défaut — un projet vide ne bloque jamais la mise en service.
+                              {draft.panelProvider === 'DOKPLOY' ? (
+                                <>
+                                  <b>Projet (uuid) :</b> vide = premier projet disponible sur le panneau ;
+                                  sinon l’uuid du projet cible. Dokploy n’expose pas d’inventaire de
+                                  serveurs : l’application est créée sur l’instance elle-même.
+                                </>
+                              ) : (
+                                <>
+                                  <b>Serveur (uuid) :</b> laissez vide pour que le serveur soit <b>détecté
+                                  automatiquement</b> au déploiement. <b>Projet (uuid) :</b> vide = projet
+                                  partagé du module A ; le module B (projet dédié par client) reste le
+                                  défaut — un projet vide ne bloque jamais la mise en service.
+                                </>
+                              )}
                             </span>
                           </div>
                         </>

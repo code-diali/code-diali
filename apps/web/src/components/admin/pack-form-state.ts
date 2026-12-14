@@ -62,9 +62,17 @@ export function moduleKindLabel(kind?: string): string {
   return kind === 'PER_CLIENT_PROJECT' ? 'B · projet client dédié' : 'A · projet partagé';
 }
 
-/** Un module est-il utilisable côté interface (actif + serveur Coolify) ? */
+/**
+ * Un module est-il utilisable côté interface (actif + serveur EXHÉBITANT un
+ * moteur de déploiement) ?
+ *
+ * Les moteurs de déploiement sont COOLIFY et DOKPLOY (HESTIA est un panneau
+ * SSH sans moteur d'apps, NONE n'est pas de moteur). La liste doit rester
+ * alignée avec la source de vérité API (`DEPLOYMENT_PANEL_PROVIDERS`).
+ */
 export function isModuleUsableLocally(module: PackModuleLike): boolean {
-  return module.isActive === true && module.server?.panelProvider === 'COOLIFY';
+  const provider = module.server?.panelProvider;
+  return module.isActive === true && (provider === 'COOLIFY' || provider === 'DOKPLOY');
 }
 
 /**
@@ -72,7 +80,7 @@ export function isModuleUsableLocally(module: PackModuleLike): boolean {
  *
  * Source de vérité : le verdict de l'API (`selection.modules` — disponibilité
  * calculée côté serveur). Repli : si l'endpoint n'a pas répondu, la même règle
- * est appliquée localement (module actif + serveur Coolify) pour que le
+ * est appliquée localement (module actif + serveur d’hébergement) pour que le
  * formulaire reste utilisable — la SAUVEGARDE reste, elle, côté API.
  */
 export function buildPackModuleOptions(
@@ -103,7 +111,7 @@ export function buildPackModuleOptions(
           ? ''
           : m.isActive !== true
             ? 'Module désactivé.'
-            : 'Aucun serveur Coolify rattaché.';
+            : 'Aucun serveur d’hébergement rattaché.';
     const server = m.server?.name || m.server?.hostname;
     const label = `${m.code} · ${m.name} — ${moduleKindLabel(m.kind)}${
       server ? ` (${server})` : ''

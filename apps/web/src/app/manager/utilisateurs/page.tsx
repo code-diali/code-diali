@@ -91,14 +91,14 @@ export default function ManagerUsersPage() {
   }
 
   async function createProject(u: UserAdmin) {
-    if (!window.confirm(`Créer le projet Coolify dédié pour « ${u.email} » (Module B) ?`)) {
+    if (!window.confirm(`Créer le projet d’hébergement dédié pour « ${u.email} » (Module B) ?`)) {
       return;
     }
     setBusy(u.id);
     const r = await createClientProject(token, u.id);
     setBusy(null);
     if (!r.ok) return toast.error(apiError(r, 'Impossible de créer le projet.'));
-    toast.ok('Projet Coolify client créé.');
+    toast.ok('Projet d’hébergement client créé.');
     void load(token);
   }
 
@@ -135,7 +135,7 @@ export default function ManagerUsersPage() {
               <thead>
                 <tr>
                   <th>Compte</th>
-                  <th>Projet Coolify (Module B)</th>
+                  <th>Projet d’hébergement (Module B)</th>
                   <th>Rôle</th>
                   <th>Statut</th>
                   <th className="ta-right">Actions</th>
