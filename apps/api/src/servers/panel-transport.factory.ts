@@ -1,92 +1,53 @@
 // Phase 9 (ADR-010) — couture de test pour les adaptateurs de panneau serveur
-// (Hestia / Coolify via panelProvider + credentials + vérification d'API).
+// (Hestia / Coolify / Dokploy via panelProvider + credentials + vérification d'API).
 //
 // Le transport réel touche le réseau (HTTP/HTTPS vers l'API du panneau). Pour
 // isoler les tests, ServersService dépend de PanelTransportFactory (injectable,
 // overridée en e2e comme ProbeTransportFactory/MailTransportFactory) — aucun
 // test ne touche jamais le réseau d'un vrai panneau.
-import { Injectable } from '@nestjs/common';
-import * as http from 'node:http';
-import * as https from 'node:https';
+//
+// STRUCTURE : les CONTRATS provider-agnostiques vivent dans
+// `./panel-transport.types` (module pur) et les helpers HTTP dans
+// `./panel-http`. Ils sont RÉ-EXPORTÉS ici pour que tous les imports
+// historiques (`from './panel-transport.factory'`) restent valides. Ce découpage
+// permet à la factory d'importer `DokployTransport` SANS cycle d'import
+// (factory → dokploy-transport → panel-transport.types).
+import { Injectable, Logger } from '@nestjs/common';
+import { DokployTransport } from './dokploy-transport';
+import {
+  AppLimits,
+  CreateProjectInput,
+  DeploymentStatusResult,
+  GitAppInput,
+  GitAppResult,
+  PanelKind,
+  PanelMetrics,
+  PanelTarget,
+  PanelTransport,
+  PanelVerifyResult,
+  Project,
+  ServerInfo,
+  PANEL_TIMEOUT_MS,
+} from './panel-transport.types';
+import { httpGet, httpJson, httpRequest, networkDetail } from './panel-http';
 
-// ── Contrats ──────────────────────────────────────────────────────────
-
-export type PanelKind = 'HESTIA' | 'COOLIFY';
-
-export interface PanelTarget {
-  provider: PanelKind;
-  baseUrl: string;
-  // Jeton/clé d'accès DÉCHIFFRÉ (ServersService décrypte apiTokenEnc au moment
-  // de la vérification — jamais transmis, jamais logué).
-  token: string;
-  // Utilisateur API (Hestia : « api » par défaut ; Coolify : non renseigné).
-  user?: string | null;
-  strictTls: boolean;
-}
-
-export interface PanelVerifyResult {
-  ok: boolean;
-  // Message clair à afficher dans l'UI (et dans panelDetail côté Server).
-  // Exemples : "Coolify API : version 4.0.0-beta (OK, 213 ms)",
-  //            "Hestia API : joignable + authentifié (98 ms)",
-  //            "Jeton API rejeté (401)", "Connexion refusée", "Délai dépassé (8 000 ms)".
-  detail: string;
-  latencyMs?: number;
-  version?: string;
-  // Métriques auto-détectées par le panneau (Phase 9bis), best-effort :
-  // Hestia `sysinfo` les expose ; Coolify n'a PAS d'endpoint de métriques fiable
-  // => null (l'admin les saisira manuellement sur la carte serveur).
-  metrics?: PanelMetrics | null;
-}
-
-// Métriques annoncées — toutes optionnelles ; une métrique null/absente n'est
-// jamais appliquée par-dessus une valeur saisie manuellement (voir ServersService).
-export interface PanelMetrics {
-  ramMb?: number; // RAM totale (Mo)
-  cpuCores?: number; // nombre de cœurs CPU
-  diskGb?: number; // disque total (Go)
-}
+export * from './panel-transport.types';
 
 // ── Phase 10bis (GitHub → Coolify) — opérations de déploiement ───────────────
 
-/** Entrée de création d'une application Coolify depuis un dépôt Git (public).
- *  Phase 10bis.5 : `buildPack` et `appName` sont optionnels — en mode URL collée
- *  le client peut corriger le build pack suggéré (détection) et le nom de l'app ;
- *  en mode GitHub lié les défauts s'appliquent (nixpacks + nom du Service). */
-export interface CoolifyGitAppInput {
-  repoUrl: string; // ex. https://github.com/owner/repo.git
-  branch: string;
-  serviceName: string; // nom lisible de l'application (le Service du client)
-  buildPack?: string; // nixpacks | dockerfile | dockercompose | static — défaut nixpacks
-  appName?: string; // nom de l'application côté Coolify — défaut serviceName
-  projectUuid?: string; // projet Coolify cible (uuid) — défaut "0" (projet par défaut)
-  serverUuid?: string; // serveur Coolify cible (uuid) — défaut "0" (serveur par défaut)
-  // Publie un SPA buildé (nixpacks) en statique : `publishDirectory` ("/dist")
-  // + `isStatic` → Coolify sert la sortie de build (ex. via nginx) au lieu de
-  // lancer un serveur node. Sans ça, un repo Vite qui a `express` en dépendance
-  // ferait choisir à nixpacks un serveur node au lieu de la statique.
-  publishDirectory?: string;
-  isStatic?: boolean;
-  // Phase 16 — build « file-based » (codediali.toml) : config de build liée au
-  // dépôt (base directory monorepo, commande de build, commande d'installation)
-  // poussée à Coolify pour un build déterministe. Best-effort côté service : un
-  // champ non supporté n'annule pas la création de l'app.
-  baseDirectory?: string;
-  buildCommand?: string;
-  installCommand?: string;
-  // Build pack « dockerfile » : emplacement du fichier Dockerfile dans le dépôt
-  // (Coolify : `dockerfile_location`). Toujours ABSOLU (« /Dockerfile »).
-  dockerfileLocation?: string;
-  // Build pack « dockercompose » : emplacement du fichier Compose
-  // (Coolify : `docker_compose_location`). Toujours ABSOLU.
-  dockerComposeLocation?: string;
-  // Port HTTP réellement exposé par le conteneur (Coolify : `ports_exposes`).
-  // Sans port déclaré, Coolify répond « no available server » : l'app est
-  // construite mais jamais routée (donc jamais accessible publiquement).
-  exposedPort?: string | number;
-  // Variables d'environnement du build/exécution (Coolify : `envs`).
-  environment?: Record<string, string>;
-}
+// NOTE : le contrat de création d'application est désormais provider-agnostique
+// (`GitAppInput`, dans `./panel-transport.types`) ; `CoolifyGitAppInput` en est
+// l'alias rétro-compatible — la compatibilité Coolify est intacte.
+// Les champs Coolify-only restent ceux de l'API Coolify 4.x :
+//  • `projectUuid` / `serverUuid` — défaut « 0 » (projet / serveur par défaut) ;
+//  • `publishDirectory` + `isStatic` — publication d'un SPA buildé (nixpacks)
+//    servie en statique (ex. via nginx) au lieu d'un serveur node ;
+//  • `baseDirectory` / `buildCommand` / `installCommand` — build « file-based »,
+//    best-effort (un champ non supporté n'annule pas la création de l'app) ;
+//  • `dockerfileLocation` / `dockerComposeLocation` — toujours ABSOLU ;
+//  • `exposedPort` → `ports_exposes` (sans port déclaré, Coolify répond
+//    « no available server » : l'app est construite mais jamais routée) ;
+//  • `environment` → `envs` (variables d'environnement du build/exécution).
 
 /** Build packs acceptés par le connecteur Coolify (source : API Coolify 4.x). */
 export const COOLIFY_BUILD_PACKS = ['nixpacks', 'static', 'dockerfile', 'dockercompose'] as const;
@@ -134,7 +95,7 @@ export function normalizePublishDirectory(input: string | null | undefined): str
  *  • `dockercompose` — `docker_compose_location` ABSOLU ; `ports_exposes`
  *    obligatoire pour la même raison.
  */
-export function buildCoolifyBuildPayload(input: CoolifyGitAppInput): Record<string, unknown> {
+export function buildCoolifyBuildPayload(input: GitAppInput): Record<string, unknown> {
   const pack = (input.buildPack ?? 'nixpacks').toLowerCase();
   const payload: Record<string, unknown> = { build_pack: pack };
 
@@ -176,20 +137,15 @@ export function normalizeExposedPort(input: string | number | null | undefined):
   return String(port);
 }
 
-export interface CoolifyGitAppResult {
-  uuid: string; // UUID de l'application côté Coolify
-}
+// `CoolifyGitAppResult` est désormais l'alias de `GitAppResult` (types module).
 
 /** Limites Docker d'une application Coolify (Phase 12) — champs opt. :
  *  `cpus` = limits_cpus (ex "0.5", "1"), `memory` = limits_memory (ex "512m",
  *  "1g"). Appliquées en une seule PATCH /applications/:uuid (champs natifs).
  *  NB : le quota disque (Plan.storage_limit) est ENREGISTRÉ sur le pack mais
  *  PAS ENCORE ACTIF — aucun `--storage-opt`/`custom_docker_run_options` n'est
- *  poussé pour l'instant (système de quota prévu après la mise en prod). */
-export interface CoolifyAppLimits {
-  cpus?: string;
-  memory?: string;
-}
+ *  poussé pour l'instant (système de quota prévu après la mise en prod).
+ *  Le type `CoolifyAppLimits` est désormais l'alias de `AppLimits` (types module). */
 
 /** Formate les cœurs CPU du pack en string Docker Coolify (décimal simple). */
 export function cpusFromCores(cpuCores: number): string {
@@ -206,222 +162,37 @@ export function memoryFromMb(ramMb: number): string {
 
 /** Statut brut renvoyé par Coolify (le mapping → DeploymentStatus vit dans
  *  DeploymentsService, testable isolément). `detail` = message d'échec réseau
- *  quand Coolify est injoignable (best-effort, jamais bloquant). */
-export interface CoolifyDeploymentStatusResult {
-  rawStatus: string;
-  detail?: string;
-}
+ *  quand Coolify est injoignable (best-effort, jamais bloquant).
+ *  Le type `CoolifyDeploymentStatusResult` est désormais l'alias de
+ *  `DeploymentStatusResult` (types module). */
+
+// ── Types neutralisés (provider-agnostiques) ───────────────────────────
+// Déplacés dans `./panel-transport.types` (module pur des CONTRATS) : ils sont
+// utilisés par les DEUX côtés — la factory (dispatch) et les transports
+// (Coolify, Dokploy). Les garder ici créerait un cycle d'import.
+// Ré-exportés par `export * from './panel-transport.types'` en tête de fichier :
+// `GitAppInput`, `AppLimits`, `GitAppResult`, `DeploymentStatusResult`,
+// `Project`, `CreateProjectInput`, `ServerInfo` + les alias rétro-compatibles
+// `Coolify*` (toujours exportés, la compatibilité Coolify est intacte).
 
 // Phase 13 (ADR Module A/B) — projets Coolify (module A = projet partagé).
-export interface CoolifyProject {
-  uuid: string;
-  name: string;
-  description?: string | null;
-}
+// Les types `CoolifyProject`, `CoolifyCreateProjectInput` et `CoolifyServerInfo`
+// sont désormais les alias de `Project`, `CreateProjectInput` et `ServerInfo`
+// (voir `./panel-transport.types`) — une seule définition par type commun.
+// `CreateProjectInput.serverUuid` = uuid du serveur Coolify (Environment.host),
+// requis par la v4.1 — fallback « 0 ».
 
-export interface CoolifyCreateProjectInput {
-  name: string;
-  description?: string | null;
-  /** uuid du serveur Coolify (Environment.host). Requis par la v4.1 — fallback "0". */
-  serverUuid?: string;
-}
-
-/** Info minimale d'un serveur Coolify pour auto-détection du serveur cible. */
-export interface CoolifyServerInfo {
-  uuid: string;
-  name: string;
-  ip?: string | null;
-}
-
-export abstract class PanelTransport {
-  abstract verify(target: PanelTarget): Promise<PanelVerifyResult>;
-
-  // Phase 10bis — déploiement (COOLIFY uniquement ; Hestia lève une erreur).
-  abstract createGitApp(
-    target: PanelTarget,
-    input: CoolifyGitAppInput,
-  ): Promise<CoolifyGitAppResult>;
-  abstract deployApp(target: PanelTarget, uuid: string): Promise<void>;
-  /** Applique les limites ressources (RAM/CPU) à une application (COOLIFY). */
-  abstract applyAppLimits(
-    target: PanelTarget,
-    uuid: string,
-    limits: CoolifyAppLimits,
-  ): Promise<void>;
-  /** Applique des variables d'environnement de BUILD à l'app (Phase 16,
-   *  best-effort — un échec n'annule pas le déploiement). */
-  abstract setAppEnvironment(
-    target: PanelTarget,
-    uuid: string,
-    env: Record<string, string>,
-  ): Promise<void>;
-  /** Réconciliation du port runtime d'un backend servé (COOLIFY) : pose le port
-   *  RÉSOLU exposé/routé par le provider (Traefik/Coolify) ET la variable runtime
-   *  `PORT` à la MÊME valeur, pour que le process écoute exactement là où le proxy
-   *  route. Générique — s'applique à tout backend Node, indépendant du dépôt/build
-   *  pack. La valeur `port` DOIT être résolue en amont (source de vérité provider
-   *  puis contrat build-pack) : cette méthode ne devine jamais un port. */
-  abstract applyNodePort(
-    target: PanelTarget,
-    uuid: string,
-    port: number,
-  ): Promise<void>;
-  /** Résolution du port EFFECTIVEMENT exposé/routé par le provider pour une app.
-   *  Retourne un entier positif si le provider peut le déterminer, sinon `null` —
-   *  JAMAIS une valeur inventée. La connaissance de sa propre config reste au
-   *  provider/transport : les futurs providers implémentent leur mécanisme.
-   *  Coolify 4.1.2 : lit `ports_exposes` (souvent `null` tant que l'image n'a pas
-   *  été analysée) ; un multi-port non identifiable → `null` (pas de choix muet). */
-  abstract resolveExposedPort(target: PanelTarget, uuid: string): Promise<number | null>;
-  abstract deploymentStatus(
-    target: PanelTarget,
-    uuid: string,
-  ): Promise<CoolifyDeploymentStatusResult>;
-  /** Supprime une application Coolify (COOLIFY uniquement) — libère le quota
-   *  quand le client supprime son app (Phase 13). Best-effort côté service :
-   *  l'échec réseau n'empêche pas la suppression locale. */
-  abstract deleteApplication(target: PanelTarget, uuid: string): Promise<void>;
-
-  // Q5 (GO item 5) — suspension/réactivation RÉVERSIBLES d'une application :
-  // arrêt/relance du conteneur via le panneau, JAMAIS de suppression de
-  // ressources ni de données. COOLIFY uniquement ; un panneau sans cette
-  // capacité lève une erreur EXPLICITE (blocage visible, jamais de faux succès).
-  /** Arrêt réversible de l'application (GO : « arrêt réversible des
-   *  applications concernées »). Aucune suppression. */
-  abstract stopApplication(target: PanelTarget, uuid: string): Promise<void>;
-  /** Relance de l'application suspendue (GO : « réactivation contrôlée »). */
-  abstract startApplication(target: PanelTarget, uuid: string): Promise<void>;
-
-  // Phase 13 — projets Coolify (COOLIFY uniquement).
-  abstract listProjects(target: PanelTarget): Promise<CoolifyProject[]>;
-  /** Liste les serveurs Coolify (uuid + nom). Utilisée pour AUTO-DÉTECTER le
-   *  serveur cible quand `server.coolifyServerUuid` est vide — au lieu du
-   *  fallback « 0 » (serveur localhost par défaut) qui provoquait un 404
-   *  « Server not found » sur le panneau réel. Best-effort : un panneau sans
-   *  endpoint /servers fiable ou un échec ne bloque jamais le déploiement. */
-  abstract listServers(target: PanelTarget): Promise<CoolifyServerInfo[]>;
-  abstract createProject(
-    target: PanelTarget,
-    input: CoolifyCreateProjectInput,
-  ): Promise<{ uuid: string; name: string }>;
-
-  // Store — provision d'un domaine custom sur une app Coolify (Bloc D). Pose
-  // le fqdn livré au client comme domaine de l'app ; best-effort côté service.
-  abstract setAppDomain(
-    target: PanelTarget,
-    uuid: string,
-    domain: string,
-  ): Promise<void>;
-
-  /**
-   * Store — pose PLUSIEURS domaines publics sur la MÊME application (GO P2-B,
-   * transition de domaine) : l'ancien domaine est conservé tant que le
-   * nouveau n'est pas provablement servi. Coolify v4 : le champ `domains`
-   * accepte une liste séparée par des virgules.
-   */
-  abstract setAppDomains(
-    target: PanelTarget,
-    uuid: string,
-    domains: string[],
-  ): Promise<void>;
-}
+// La classe abstraite `PanelTransport` (contrat de TOUS les transports) est
+// définie dans `./panel-transport.types` : elle est étendue par `NodePanelTransport`
+// (Coolify/Hestia) ET par `DokployTransport`. La garder ici créerait un cycle
+// d'import (factory → dokploy-transport → factory) : à l'exécution, la classe
+// abstraite pourrait être `undefined` au moment du `extends`.
 
 // ── Runtime ───────────────────────────────────────────────────────────
-export const PANEL_TIMEOUT_MS = 8_000;
-
-// Requête HTTP unique avec timeout ; on collecte le corps texte. Méthode + corps
-// JSON optionnels (Phase 10bis : POST des opérations de déploiement Coolify).
-function httpRequest(
-  method: string,
-  href: string,
-  headers: http.OutgoingHttpHeaders,
-  strictTls: boolean,
-  timeoutMs: number,
-  body?: string,
-): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const urlObj = new URL(href);
-    const isHttps = urlObj.protocol === 'https:';
-    const reqLib = (isHttps ? https : http) as typeof http;
-    const opts: https.RequestOptions = {
-      method,
-      hostname: urlObj.hostname,
-      port: Number(urlObj.port) || (isHttps ? 443 : 80),
-      path: `${urlObj.pathname}${urlObj.search}`,
-      rejectUnauthorized: !!strictTls,
-      headers: { 'User-Agent': 'iCodePanel/1.0', ...headers },
-    };
-
-    let settled = false;
-    const settleOk = (status: number, body: string) => {
-      if (settled) return;
-      settled = true;
-      resolve({ status, body });
-    };
-    const req = reqLib.request(opts, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => {
-        const status = res.statusCode ?? 0;
-        settleOk(status, Buffer.concat(chunks).toString('utf8'));
-      });
-    });
-    const timer = setTimeout(() => {
-      try {
-        req.destroy();
-      } catch {
-        /* noop */
-      }
-      const err = new Error(`timeout-${timeoutMs}`) as NodeJS.ErrnoException;
-      err.code = 'ETIMEDOUT';
-      reject(err);
-    }, timeoutMs);
-
-    req.on('error', (err: NodeJS.ErrnoException) => {
-      clearTimeout(timer);
-      if (settled) return;
-      settled = true;
-      reject(err);
-    });
-    if (body) req.write(body);
-    req.end();
-  });
-}
-
-// Requête GET unique avec timeout ; on collecte le corps (JSON pour la version).
-function httpGet(
-  href: string,
-  headers: http.OutgoingHttpHeaders,
-  strictTls: boolean,
-  timeoutMs: number,
-): Promise<{ status: number; body: string }> {
-  return httpRequest('GET', href, headers, strictTls, timeoutMs);
-}
-
-// Requête avec corps JSON (POST des opérations de déploiement Coolify).
-function httpJson(
-  method: string,
-  href: string,
-  headers: http.OutgoingHttpHeaders,
-  strictTls: boolean,
-  timeoutMs: number,
-  body?: string,
-): Promise<{ status: number; body: string }> {
-  return httpRequest(method, href, { 'Content-Type': 'application/json', ...headers }, strictTls, timeoutMs, body);
-}
-
-// Messages d'échec réseau dans la même veine que la sonde (Phase 8).
-function networkDetail(err: NodeJS.ErrnoException, timeoutMs: number): string {
-  const code = err.code ?? '';
-  if (code === 'ECONNREFUSED') return 'Connexion refusée';
-  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'Hôte introuvable';
-  if (code === 'ETIMEDOUT') return `Délai dépassé (${timeoutMs} ms)`;
-  const msg = String(err.message ?? code);
-  if (msg.toLowerCase().includes('certificate') || msg.includes('UNABLE_TO_VERIFY') || msg.includes('CERT_HAS_EXPIRED')) {
-    return `Erreur TLS : ${msg}`;
-  }
-  return msg;
-}
+// `PANEL_TIMEOUT_MS` est défini dans `./panel-transport.types` (contrats) et
+// les helpers HTTP (`httpRequest`, `httpGet`, `httpJson`, `networkDetail`) dans
+// `./panel-http` : une seule implémentation, partagée par TOUS les transports
+// (Coolify, Hestia, Dokploy) — plus de duplication ni de cycle d'import.
 
 function coolifyVerify(target: PanelTarget, timeoutMs: number): Promise<PanelVerifyResult> {
   const started = Date.now();
@@ -566,8 +337,8 @@ class NodePanelTransport extends PanelTransport {
    */
   async createGitApp(
     target: PanelTarget,
-    input: CoolifyGitAppInput,
-  ): Promise<CoolifyGitAppResult> {
+    input: GitAppInput,
+  ): Promise<GitAppResult> {
     this.assertCoolify(target);
     const base = target.baseUrl.replace(/\/+$/, '');
     const { status, body } = await httpJson(
@@ -620,7 +391,7 @@ class NodePanelTransport extends PanelTransport {
   async applyAppLimits(
     target: PanelTarget,
     uuid: string,
-    limits: CoolifyAppLimits,
+    limits: AppLimits,
   ): Promise<void> {
     this.assertCoolify(target);
     const body: Record<string, string> = {};
@@ -838,7 +609,7 @@ class NodePanelTransport extends PanelTransport {
   async deploymentStatus(
     target: PanelTarget,
     uuid: string,
-  ): Promise<CoolifyDeploymentStatusResult> {
+  ): Promise<DeploymentStatusResult> {
     this.assertCoolify(target);
     const base = target.baseUrl.replace(/\/+$/, '');
     const { status, body } = await httpGet(
@@ -859,7 +630,7 @@ class NodePanelTransport extends PanelTransport {
     const raw = typeof parsed.status === 'string' && parsed.status ? parsed.status : 'unknown';
     return {
       rawStatus: raw,
-      detail: raw === 'unknown' ? 'Statut Coolify illisible' : undefined,
+      detail: raw === 'unknown' ? 'Statut du panneau illisible' : undefined,
     };
   }
 
@@ -942,7 +713,7 @@ class NodePanelTransport extends PanelTransport {
    * depuis cette liste live que l'admin choisit le projet partagé d'un module A
    * sur la page Packs.
    */
-  async listProjects(target: PanelTarget): Promise<CoolifyProject[]> {
+  async listProjects(target: PanelTarget): Promise<Project[]> {
     this.assertCoolify(target);
     const base = target.baseUrl.replace(/\/+$/, '');
     const { status, body } = await httpGet(
@@ -995,7 +766,7 @@ class NodePanelTransport extends PanelTransport {
    * nu. Difficile en best-effort : l'appelant (provisioning) se replie sur le
    * défaut « 0 » si la détection échoue — jamais bloquant.
    */
-  async listServers(target: PanelTarget): Promise<CoolifyServerInfo[]> {
+  async listServers(target: PanelTarget): Promise<ServerInfo[]> {
     this.assertCoolify(target);
     const base = target.baseUrl.replace(/\/+$/, '');
     const { status, body } = await httpGet(
@@ -1045,7 +816,7 @@ class NodePanelTransport extends PanelTransport {
    */
   async createProject(
     target: PanelTarget,
-    input: CoolifyCreateProjectInput,
+    input: CreateProjectInput,
   ): Promise<{ uuid: string; name: string }> {
     this.assertCoolify(target);
     const base = target.baseUrl.replace(/\/+$/, '');
@@ -1097,8 +868,17 @@ class NodePanelTransport extends PanelTransport {
    * NB (vérifié live 4.1.2) : Coolify REJETTE un domaine sans schéma
    * (`422 Invalid URL: <fqdn>`). Il exige `https://<fqdn>` — on normalise ici
    * pour que l'appelant (store) puisse passer le fqdn brut et rester correct.
+   *
+   * `port` : paramètre NEUTRE du contrat provider-agnostique. Coolify expose
+   * le port via `ports_exposes` (cf. `applyNodePort`), PAS via le domaine :
+   * le paramètre est donc IGNORÉ ici (comportement Coolify inchangé).
    */
-  async setAppDomain(target: PanelTarget, uuid: string, domain: string): Promise<void> {
+  async setAppDomain(
+    target: PanelTarget,
+    uuid: string,
+    domain: string,
+    _port?: number,
+  ): Promise<void> {
     await this.setAppDomains(target, uuid, [domain]);
   }
 
@@ -1120,6 +900,7 @@ class NodePanelTransport extends PanelTransport {
     target: PanelTarget,
     uuid: string,
     domains: string[],
+    _port?: number,
   ): Promise<void> {
     this.assertCoolify(target);
     const base = target.baseUrl.replace(/\/+$/, '');
@@ -1151,7 +932,36 @@ export class PanelTransportFactory {
   // NOTE (Phase 9): même règle que ProbeTransportFactory (Phase 8) — pas de
   // propriété injectée via le constructeur (un primitif Number serait résolu
   // par Nest comme un token DI introuvable). Le timeout par défaut vit ici.
-  create(timeoutMs: number = PANEL_TIMEOUT_MS): PanelTransport {
-    return new NodePanelTransport(timeoutMs);
+  private readonly log = new Logger(PanelTransportFactory.name);
+
+  /**
+   * SEAM DE DISPATCH — le PREMIER argument est le PROVIDER RÉEL
+   * (`target.provider` / `server.panelProvider`), JAMAIS un timeout.
+   *
+   * Chaque provider a son transport : `DOKPLOY` → `DokployTransport` (tRPC +
+   * `x-api-key`), `COOLIFY`/`HESTIA` → `NodePanelTransport` (API REST).
+   *
+   * Un provider inconnu est REJETÉ explicitement (jamais de repli silencieux sur
+   * Coolify : un faux provider = un déploiement sur le mauvais moteur). Le nom
+   * du provider est journalisé CÔTÉ SERVEUR uniquement ; le message d'erreur
+   * reste générique pour ne rien exposer au client.
+   */
+  create(kind: PanelKind, timeoutMs: number = PANEL_TIMEOUT_MS): PanelTransport {
+    switch (kind) {
+      case 'DOKPLOY':
+        return new DokployTransport(timeoutMs);
+      case 'COOLIFY':
+      case 'HESTIA':
+        return new NodePanelTransport(timeoutMs);
+      default: {
+        // Exhaustivité vérifiée à la compilation : l'ajout d'un nouveau PanelKind
+        // sans transport fait échouer le build (le `never` impose le traitement).
+        const unsupported: never = kind;
+        this.log.error(
+          `Fournisseur de panneau non pris en charge : ${String(unsupported)}`,
+        );
+        throw new Error('Fournisseur de panneau non pris en charge.');
+      }
+    }
   }
 }

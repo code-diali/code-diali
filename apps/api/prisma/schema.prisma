@@ -329,6 +329,7 @@ enum ServerPanelProvider {
   NONE
   HESTIA
   COOLIFY
+  DOKPLOY
 }
 
 model Product {

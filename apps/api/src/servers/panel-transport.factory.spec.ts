@@ -11,6 +11,13 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
   // Timeout court : les échecs réseau sont immédiats en loopback.
   const timeoutMs = 2_000;
 
+  // Depuis Node 19, l'agent HTTP global garde les sockets en keep-alive (~5 s),
+  // ce qui retarde la sortie de Jest après les tests. On ferme l'agent global
+  // en fin de suite : plus aucune socket ne reste ouverte.
+  afterAll(() => {
+    http.globalAgent.destroy();
+  });
+
   /** Démarre un mini-serveur HTTP qui répond selon `handler` ; renvoie sa base URL. */
   function serve(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void) {
     const server = http.createServer(handler);
@@ -37,7 +44,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end(JSON.stringify({ version: '4.0.0-beta' }));
       });
       try {
-        const transport = factory.create(timeoutMs);
+        const transport = factory.create('COOLIFY', timeoutMs);
         const out = await transport.verify({
           provider: 'COOLIFY',
           baseUrl: `${srv.url}/api/v1`,
@@ -61,7 +68,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end('unauthorized');
       });
       try {
-        const out = await factory.create(timeoutMs).verify({
+        const out = await factory.create('COOLIFY', timeoutMs).verify({
           provider: 'COOLIFY',
           baseUrl: `${srv.url}/api/v1`,
           token: 'mauvais',
@@ -87,7 +94,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end(JSON.stringify({ returncode: '0', sysinfo: 'probe' }));
       });
       try {
-        const out = await factory.create(timeoutMs).verify({
+        const out = await factory.create('COOLIFY', timeoutMs).verify({
           provider: 'HESTIA',
           baseUrl: `${srv.url}/api/`,
           token: 'access-key',
@@ -113,7 +120,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end(JSON.stringify({ returncode: '0' }));
       });
       try {
-        await factory.create(timeoutMs).verify({
+        await factory.create('COOLIFY', timeoutMs).verify({
           provider: 'HESTIA',
           baseUrl: `${srv.url}/api/`,
           token: 'k',
@@ -133,7 +140,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end(JSON.stringify({ returncode: '2', error: 'Access denied' }));
       });
       try {
-        const out = await factory.create(timeoutMs).verify({
+        const out = await factory.create('COOLIFY', timeoutMs).verify({
           provider: 'HESTIA',
           baseUrl: `${srv.url}/api/`,
           token: 'bad',
@@ -152,7 +159,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end('forbidden');
       });
       try {
-        const out = await factory.create(timeoutMs).verify({
+        const out = await factory.create('COOLIFY', timeoutMs).verify({
           provider: 'HESTIA',
           baseUrl: `${srv.url}/api/`,
           token: 'bad',
@@ -176,7 +183,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         );
       });
       try {
-        const out = await factory.create(timeoutMs).verify({
+        const out = await factory.create('COOLIFY', timeoutMs).verify({
           provider: 'HESTIA',
           baseUrl: `${target.url}/api/`,
           token: 'k',
@@ -198,7 +205,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
     });
     const port = new URL(srv.url).port;
     await srv.close(); // libère le port → ECONNREFUSED au prochain connect
-    const out = await factory.create(timeoutMs).verify({
+    const out = await factory.create('COOLIFY', timeoutMs).verify({
       provider: 'COOLIFY',
       baseUrl: `http://127.0.0.1:${port}/api/v1`,
       token: 'x',
@@ -233,7 +240,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
       });
       try {
-        const out = await factory.create(timeoutMs).createGitApp(base(srv.url), {
+        const out = await factory.create('COOLIFY', timeoutMs).createGitApp(base(srv.url), {
           repoUrl: 'https://github.com/owner/repo.git',
           branch: 'main',
           serviceName: 'Mon service',
@@ -264,7 +271,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
       });
       try {
-        const out = await factory.create(timeoutMs).createGitApp(base(srv.url), {
+        const out = await factory.create('COOLIFY', timeoutMs).createGitApp(base(srv.url), {
           repoUrl: 'https://gitlab.com/foo/bar.git',
           branch: 'develop',
           serviceName: 'Mon service',
@@ -289,7 +296,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).createGitApp(base(srv.url), {
+          factory.create('COOLIFY', timeoutMs).createGitApp(base(srv.url), {
             repoUrl: 'https://github.com/o/r.git',
             branch: 'main',
             serviceName: 'x',
@@ -307,7 +314,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).createGitApp(base(srv.url), {
+          factory.create('COOLIFY', timeoutMs).createGitApp(base(srv.url), {
             repoUrl: 'https://github.com/o/r.git',
             branch: 'main',
             serviceName: 'x',
@@ -335,7 +342,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).deployApp(base(srv.url), 'app-123'),
+          factory.create('COOLIFY', timeoutMs).deployApp(base(srv.url), 'app-123'),
         ).resolves.toBeUndefined();
         expect(method).toBe('POST');
         expect(path).toBe('/api/v1/deploy');
@@ -353,7 +360,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).deployApp(base(srv.url), 'app-123'),
+          factory.create('COOLIFY', timeoutMs).deployApp(base(srv.url), 'app-123'),
         ).rejects.toThrow(/500/);
       } finally {
         await srv.close();
@@ -370,7 +377,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end(JSON.stringify({ uuid: 'app-123', status: 'in_progress' }));
       });
       try {
-        const out = await factory.create(timeoutMs).deploymentStatus(base(srv.url), 'app-123');
+        const out = await factory.create('COOLIFY', timeoutMs).deploymentStatus(base(srv.url), 'app-123');
         expect(out.rawStatus).toBe('in_progress');
         expect(out.detail).toBeUndefined();
         expect(path).toBe('/api/v1/applications/app-123');
@@ -386,7 +393,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end('unavailable');
       });
       try {
-        const out = await factory.create(timeoutMs).deploymentStatus(base(srv.url), 'app-123');
+        const out = await factory.create('COOLIFY', timeoutMs).deploymentStatus(base(srv.url), 'app-123');
         expect(out.rawStatus).toBe('unknown');
         expect(out.detail).toContain('503');
       } finally {
@@ -411,7 +418,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).applyAppLimits(base(srv.url), 'app-123', {
+          factory.create('COOLIFY', timeoutMs).applyAppLimits(base(srv.url), 'app-123', {
             cpus: '1',
             memory: '1g',
           }),
@@ -434,7 +441,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).applyAppLimits(base(srv.url), 'app-123', {}),
+          factory.create('COOLIFY', timeoutMs).applyAppLimits(base(srv.url), 'app-123', {}),
         ).resolves.toBeUndefined();
       } finally {
         await srv.close();
@@ -448,7 +455,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).applyAppLimits(base(srv.url), 'app-123', { memory: '512m' }),
+          factory.create('COOLIFY', timeoutMs).applyAppLimits(base(srv.url), 'app-123', { memory: '512m' }),
         ).rejects.toThrow(/400/);
       } finally {
         await srv.close();
@@ -479,7 +486,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).applyNodePort(base(srv.url), 'app-123', 8080),
+          factory.create('COOLIFY', timeoutMs).applyNodePort(base(srv.url), 'app-123', 8080),
         ).resolves.toBeUndefined();
         expect(authHeader).toBe('Bearer tok-deploy');
         // Séquence : 1) PATCH ports_exposes, 2) GET envs (dédup), 3) POST runtime PORT.
@@ -527,7 +534,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
       });
       try {
-        await factory.create(timeoutMs).applyNodePort(base(srv.url), 'app-123', 8080);
+        await factory.create('COOLIFY', timeoutMs).applyNodePort(base(srv.url), 'app-123', 8080);
         // Les DEUX PORT (case-insensitive) existants sont supprimés, pas OTHER.
         expect(del).toEqual([
           '/api/v1/applications/app-123/envs/env-old-1',
@@ -545,7 +552,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).applyNodePort(base(srv.url), 'app-123', 8080),
+          factory.create('COOLIFY', timeoutMs).applyNodePort(base(srv.url), 'app-123', 8080),
         ).rejects.toThrow(/422/);
       } finally {
         await srv.close();
@@ -554,7 +561,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
 
     it('applyNodePort is Coolify-only (Hestia lève une erreur claire)', async () => {
       await expect(
-        factory.create(timeoutMs).applyNodePort({ provider: 'HESTIA', baseUrl: 'http://x', token: 't', strictTls: true }, 'app-123', 8080),
+        factory.create('COOLIFY', timeoutMs).applyNodePort({ provider: 'HESTIA', baseUrl: 'http://x', token: 't', strictTls: true }, 'app-123', 8080),
       ).rejects.toThrow(/Coolify uniquement/);
     });
 
@@ -568,7 +575,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
         try {
           await expect(
-            factory.create(timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
+            factory.create('COOLIFY', timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
           ).resolves.toBe(8080);
         } finally {
           await srv.close();
@@ -584,7 +591,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
           });
           try {
             await expect(
-              factory.create(timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
+              factory.create('COOLIFY', timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
             ).resolves.toBeNull();
           } finally {
             await srv.close();
@@ -599,7 +606,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
         try {
           await expect(
-            factory.create(timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
+            factory.create('COOLIFY', timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
           ).resolves.toBeNull();
         } finally {
           await srv.close();
@@ -614,7 +621,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
           });
           try {
             await expect(
-              factory.create(timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
+              factory.create('COOLIFY', timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
             ).resolves.toBeNull();
           } finally {
             await srv.close();
@@ -629,7 +636,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
         try {
           await expect(
-            factory.create(timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
+            factory.create('COOLIFY', timeoutMs).resolveExposedPort(base(srv.url), 'app-123'),
           ).resolves.toBeNull();
         } finally {
           await srv.close();
@@ -638,7 +645,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
 
       it('est Coolify-only (Hestia lève une erreur claire)', async () => {
         await expect(
-          factory.create(timeoutMs).resolveExposedPort({ provider: 'HESTIA', baseUrl: 'http://x', token: 't', strictTls: true }, 'app-123'),
+          factory.create('COOLIFY', timeoutMs).resolveExposedPort({ provider: 'HESTIA', baseUrl: 'http://x', token: 't', strictTls: true }, 'app-123'),
         ).rejects.toThrow(/Coolify uniquement/);
       });
     });
@@ -661,7 +668,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         );
       });
       try {
-        const out = await factory.create(timeoutMs).listProjects(base(srv.url));
+        const out = await factory.create('COOLIFY', timeoutMs).listProjects(base(srv.url));
         expect(out).toEqual([
           { uuid: 'proj-1', name: 'Projet partagé', description: 'tous les clients' },
           { uuid: 'proj-2', name: 'client-ab12cd', description: undefined },
@@ -679,7 +686,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end(JSON.stringify({ success: true }));
       });
       try {
-        await expect(factory.create(timeoutMs).listProjects(base(srv.url))).rejects.toThrow(/projets/);
+        await expect(factory.create('COOLIFY', timeoutMs).listProjects(base(srv.url))).rejects.toThrow(/projets/);
       } finally {
         await srv.close();
       }
@@ -691,7 +698,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         res.end('unauthorized');
       });
       try {
-        await expect(factory.create(timeoutMs).listProjects(base(srv.url))).rejects.toThrow(/401/);
+        await expect(factory.create('COOLIFY', timeoutMs).listProjects(base(srv.url))).rejects.toThrow(/401/);
       } finally {
         await srv.close();
       }
@@ -713,7 +720,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
         });
       });
       try {
-        const out = await factory.create(timeoutMs).createProject(base(srv.url), {
+        const out = await factory.create('COOLIFY', timeoutMs).createProject(base(srv.url), {
           name: 'client-ab12cd',
           description: 'Projet dedie du client',
           serverUuid: '0',
@@ -740,7 +747,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).createProject(base(srv.url), { name: 'client-x' }),
+          factory.create('COOLIFY', timeoutMs).createProject(base(srv.url), { name: 'client-x' }),
         ).rejects.toThrow(/uuid/);
       } finally {
         await srv.close();
@@ -750,20 +757,20 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
     it('refuses deploy ops on a non-Coolify provider (Hestia)', async () => {
       const hestiaTarget = { ...target, provider: 'HESTIA' as const, baseUrl: 'http://127.0.0.1:1/api/' };
       await expect(
-        factory.create(timeoutMs).createGitApp(hestiaTarget, {
+        factory.create('COOLIFY', timeoutMs).createGitApp(hestiaTarget, {
           repoUrl: 'https://github.com/o/r.git',
           branch: 'main',
           serviceName: 'x',
         }),
       ).rejects.toThrow(/Coolify uniquement/);
-      await expect(factory.create(timeoutMs).deployApp(hestiaTarget, 'x')).rejects.toThrow(/Coolify uniquement/);
-      await expect(factory.create(timeoutMs).deploymentStatus(hestiaTarget, 'x')).rejects.toThrow(/Coolify uniquement/);
+      await expect(factory.create('COOLIFY', timeoutMs).deployApp(hestiaTarget, 'x')).rejects.toThrow(/Coolify uniquement/);
+      await expect(factory.create('COOLIFY', timeoutMs).deploymentStatus(hestiaTarget, 'x')).rejects.toThrow(/Coolify uniquement/);
       await expect(
-        factory.create(timeoutMs).applyAppLimits(hestiaTarget, 'x', { memory: '512m' }),
+        factory.create('COOLIFY', timeoutMs).applyAppLimits(hestiaTarget, 'x', { memory: '512m' }),
       ).rejects.toThrow(/Coolify uniquement/);
-      await expect(factory.create(timeoutMs).listProjects(hestiaTarget)).rejects.toThrow(/Coolify uniquement/);
+      await expect(factory.create('COOLIFY', timeoutMs).listProjects(hestiaTarget)).rejects.toThrow(/Coolify uniquement/);
       await expect(
-        factory.create(timeoutMs).createProject(hestiaTarget, { name: 'x' }),
+        factory.create('COOLIFY', timeoutMs).createProject(hestiaTarget, { name: 'x' }),
       ).rejects.toThrow(/Coolify uniquement/);
     });
   });
@@ -794,7 +801,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await factory
-          .create(timeoutMs)
+          .create('COOLIFY', timeoutMs)
           .setAppDomains(domainBase(srv.url), 'app-123', ['mon-site.fr']);
         expect(method).toBe('PATCH');
         expect(path).toBe('/api/v1/applications/app-123');
@@ -815,7 +822,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await factory
-          .create(timeoutMs)
+          .create('COOLIFY', timeoutMs)
           .setAppDomains(domainBase(srv.url), 'app-123', ['ancien.fr', 'nouveau.fr']);
         expect(JSON.parse(body)).toEqual({
           domains: 'https://ancien.fr,https://nouveau.fr',
@@ -836,7 +843,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await factory
-          .create(timeoutMs)
+          .create('COOLIFY', timeoutMs)
           .setAppDomain(domainBase(srv.url), 'app-123', 'mon-site.fr');
         expect(JSON.parse(body)).toEqual({ domains: 'https://mon-site.fr' });
       } finally {
@@ -851,7 +858,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       });
       try {
         await expect(
-          factory.create(timeoutMs).setAppDomains(domainBase(srv.url), 'app-123', []),
+          factory.create('COOLIFY', timeoutMs).setAppDomains(domainBase(srv.url), 'app-123', []),
         ).rejects.toThrow(/aucun domaine/i);
       } finally {
         await srv.close();
@@ -866,7 +873,7 @@ describe('PanelTransportFactory / NodePanelTransport', () => {
       try {
         await expect(
           factory
-            .create(timeoutMs)
+            .create('COOLIFY', timeoutMs)
             .setAppDomains(domainBase(srv.url), 'app-123', ['mon-site.fr']),
         ).rejects.toThrow(/500/);
       } finally {

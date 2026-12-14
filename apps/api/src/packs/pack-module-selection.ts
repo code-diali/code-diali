@@ -41,6 +41,8 @@
  * catalogue donnent le même résultat.
  */
 
+import { isDeploymentPanelProvider } from '../servers/panel-provider';
+
 export interface DeploymentModuleServerSnapshot {
   id?: string | null;
   panelProvider?: string | null;
@@ -64,9 +66,9 @@ export interface DeploymentModuleOption {
   code: string;
   name: string;
   kind: string;
-  /** true = association possible (module actif + serveur Coolify). */
+  /** true = association possible (module actif + serveur d'hébergement compatible). */
   associable: boolean;
-  /** true = chaîne complète (serveur Coolify + URL + jeton). */
+  /** true = chaîne complète (serveur compatible + URL + jeton). */
   operational: boolean;
   /** Raison de l'indisponibilité (vide si associable). */
   unavailableReason: string;
@@ -92,9 +94,9 @@ export interface DeploymentModuleSelection {
 }
 
 
-/** Le serveur du module est-il un serveur Coolify exploitable ? */
+/** Le serveur du module est-il un moteur d'hébergement exploitable ? */
 function hasCoolifyServer(server: DeploymentModuleServerSnapshot | null | undefined): boolean {
-  return !!server && server.panelProvider === 'COOLIFY';
+  return !!server && isDeploymentPanelProvider(server.panelProvider);
 }
 
 /** Le serveur dispose-t-il de l'URL d'API ET du jeton (chaîne complète) ? */
@@ -122,14 +124,14 @@ export function isOperationalDeploymentModule(module: DeploymentModuleCandidate)
 export function describeModuleAvailability(module: DeploymentModuleCandidate): string {
   if (module.isActive !== true) return 'Module désactivé.';
   if (!module.server) return 'Aucun serveur associé.';
-  if (module.server.panelProvider !== 'COOLIFY') {
-    return `Serveur non Coolify (${module.server.panelProvider ?? 'inconnu'}).`;
+  if (!isDeploymentPanelProvider(module.server.panelProvider)) {
+    return `Serveur non compatible (${module.server.panelProvider ?? 'inconnu'}).`;
   }
   if (typeof module.server.apiBaseUrl !== 'string' || module.server.apiBaseUrl.trim() === '') {
-    return 'Serveur Coolify sans URL d’API.';
+    return 'Serveur d’hébergement sans URL d’API.';
   }
   if (typeof module.server.apiTokenEnc !== 'string' || module.server.apiTokenEnc.trim() === '') {
-    return 'Serveur Coolify sans jeton API.';
+    return 'Serveur d’hébergement sans jeton API.';
   }
   return '';
 }
@@ -202,7 +204,7 @@ export function selectDefaultDeploymentModule(
       ...base,
       moduleId: chosen.id,
       auto: true,
-      reason: `Module « ${chosen.name} » (${chosen.code}) sélectionné automatiquement : seule méthode de déploiement disponible, mais son serveur Coolify est incomplet (URL d’API ou jeton manquant).`,
+      reason: `Module « ${chosen.name} » (${chosen.code}) sélectionné automatiquement : seule méthode de déploiement disponible, mais son serveur d'hébergement est incomplet (URL d’API ou jeton manquant).`,
     };
   }
 
@@ -223,7 +225,7 @@ export function selectDefaultDeploymentModule(
     auto: false,
     reason:
       associable.length === 0
-        ? 'Aucun module de déploiement exploitable (module actif + serveur Coolify complet requis) : la liaison reste à configurer dans « Configuration de déploiement ».'
-        : `${associable.length} modules de déploiement disponibles mais aucun serveur Coolify complet : choisissez explicitement le module de ce pack.`,
+        ? 'Aucun module de déploiement exploitable (module actif + serveur d’hébergement complet requis) : la liaison reste à configurer dans « Configuration de déploiement ».'
+        : `${associable.length} modules de déploiement disponibles mais aucun serveur d’hébergement complet : choisissez explicitement le module de ce pack.`,
   };
 }

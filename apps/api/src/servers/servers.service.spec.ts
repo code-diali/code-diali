@@ -300,6 +300,8 @@ describe('ServersService', () => {
 
       expect(mockCrypto.decrypt).toHaveBeenCalledWith('cipher:abc');
       expect(mockPanelFactory.create).toHaveBeenCalledTimes(1);
+      // Le PROVIDER est transmis à la factory (dispatch par moteur).
+      expect(mockPanelFactory.create).toHaveBeenCalledWith('HESTIA');
       expect(mockPanelTransport.verify).toHaveBeenCalledWith({
         provider: 'HESTIA',
         baseUrl: 'https://panel.exemple.com/api/',
@@ -335,6 +337,57 @@ describe('ServersService', () => {
       mockPrisma.server.findUnique.mockResolvedValue(rawServer({ apiBaseUrl: 'https://x', apiTokenEnc: 'cipher:abc' }));
       await expect(service.verifyPanel('srv1', actor)).rejects.toBeInstanceOf(BadRequestException);
       expect(mockPanelTransport.verify).not.toHaveBeenCalled();
+    });
+
+    it('rejects a panel provider outside the catalog (400, never a silent fallback)', async () => {
+      mockPrisma.server.findUnique.mockResolvedValue(
+        rawServer({ panelProvider: 'PAAAS', apiBaseUrl: 'https://x', apiTokenEnc: 'cipher:abc' }),
+      );
+      await expect(service.verifyPanel('srv1', actor)).rejects.toThrow(/non reconnu/i);
+      expect(mockPanelFactory.create).not.toHaveBeenCalled();
+      expect(mockPanelTransport.verify).not.toHaveBeenCalled();
+    });
+
+    it('verifies a Dokploy panel with its own transport (provider dispatched)', async () => {
+      mockPrisma.server.findUnique.mockResolvedValue(
+        rawServer({
+          panelProvider: 'DOKPLOY',
+          apiBaseUrl: 'https://dokploy.exemple.com',
+          apiTokenEnc: 'cipher:dok',
+          apiUser: null,
+          status: 'ACTIVE',
+        }),
+      );
+      mockPanelTransport.verify.mockResolvedValue({
+        ok: true,
+        detail: 'Panneau API : joignable + authentifié (41 ms)',
+        latencyMs: 41,
+        metrics: null,
+      });
+      mockPrisma.server.update.mockResolvedValue(
+        rawServer({
+          panelProvider: 'DOKPLOY',
+          apiBaseUrl: 'https://dokploy.exemple.com',
+          apiTokenEnc: 'cipher:dok',
+          panelVerifiedAt: new Date('2026-09-01T10:00:00Z'),
+          panelOk: true,
+          panelDetail: 'Panneau API : joignable + authentifié (41 ms)',
+        }),
+      );
+
+      const out = await service.verifyPanel('srv1', actor);
+
+      expect(mockPanelFactory.create).toHaveBeenCalledWith('DOKPLOY');
+      expect(mockPanelTransport.verify).toHaveBeenCalledWith({
+        provider: 'DOKPLOY',
+        baseUrl: 'https://dokploy.exemple.com',
+        token: 'token-secret',
+        user: null,
+        strictTls: true,
+      });
+      expect(out.result.ok).toBe(true);
+      expect(out.server.panelProvider).toBe('DOKPLOY');
+      expect(out.server).not.toHaveProperty('apiTokenEnc');
     });
 
     it('rejects a panel verify with no apiBaseUrl', async () => {

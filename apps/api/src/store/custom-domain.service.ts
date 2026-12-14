@@ -343,13 +343,13 @@ export class CustomDomainService {
     if (!server.apiBaseUrl || !server.apiTokenEnc) return null;
     try {
       const target = this.buildTarget(server);
-      const servers = await this.panelFactory.create().listServers(target);
+      const servers = await this.panelFactory.create(target.provider).listServers(target);
       const found = servers.find((s) => s.uuid === uuid);
       const ip = (found?.ip ?? '').trim();
       return isPublicIpv4(ip) ? ip : null;
     } catch (err) {
       this.log.warn(
-        `custom-domain: IP du serveur Coolify ${uuid} indisponible (${
+        `custom-domain: IP du serveur d'hébergement ${uuid} indisponible (${
           err instanceof Error ? err.message : String(err)
         })`,
       );
@@ -780,7 +780,7 @@ export class CustomDomainService {
     }
     try {
       const target = this.buildTarget(server);
-      const transport = this.panelFactory.create();
+      const transport = this.panelFactory.create(target.provider);
       await transport.setAppDomains(target, deployment.coolifyUuid, [oldFqdn, newFqdn]);
       await transport.deployApp(target, deployment.coolifyUuid);
       await this.audit.record({
@@ -820,7 +820,7 @@ export class CustomDomainService {
     if (!deployment?.coolifyUuid || !server) return false;
     try {
       const target = this.buildTarget(server);
-      const transport = this.panelFactory.create();
+      const transport = this.panelFactory.create(target.provider);
       await transport.setAppDomains(target, deployment.coolifyUuid, [newFqdn]);
       await transport.deployApp(target, deployment.coolifyUuid);
       await this.prisma.deployment.update({

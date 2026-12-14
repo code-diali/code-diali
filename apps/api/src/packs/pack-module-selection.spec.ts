@@ -149,6 +149,19 @@ describe('isAssociableDeploymentModule / isOperationalDeploymentModule', () => {
     expect(isOperationalDeploymentModule(module())).toBe(true);
   });
 
+  it('actif + Dokploy complet ⇒ associable ET opérationnel', () => {
+    const m = module({ server: { ...serverOk, panelProvider: 'DOKPLOY' } });
+    expect(isAssociableDeploymentModule(m)).toBe(true);
+    expect(isOperationalDeploymentModule(m)).toBe(true);
+    expect(describeModuleAvailability(m)).toBe('');
+  });
+
+  it('serveur Hestia (pas de moteur d’apps) ⇒ ni associable ni opérationnel', () => {
+    const m = module({ server: { ...serverOk, panelProvider: 'HESTIA' } });
+    expect(isAssociableDeploymentModule(m)).toBe(false);
+    expect(isOperationalDeploymentModule(m)).toBe(false);
+  });
+
   it('serveur sans jeton ⇒ associable mais NON opérationnel', () => {
     const m = module({ server: { ...serverOk, apiTokenEnc: null } });
     expect(isAssociableDeploymentModule(m)).toBe(true);
@@ -171,9 +184,9 @@ describe('describeModuleAvailability', () => {
     expect(describeModuleAvailability(module({ isActive: false }))).toContain('désactivé');
   });
 
-  it('serveur non Coolify ⇒ motif explicite', () => {
+  it('serveur sans moteur de déploiement ⇒ motif explicite', () => {
     expect(
       describeModuleAvailability(module({ server: { ...serverOk, panelProvider: 'NONE' } })),
-    ).toContain('non Coolify');
+    ).toContain('non compatible');
   });
 });

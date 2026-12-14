@@ -31,6 +31,7 @@ import { MailSettingsService } from '../mail/mail-settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WalletService } from '../wallet/wallet.service';
 import { CloudflareService } from '../cloudflare/cloudflare.service';
+import { isDeploymentPanelProvider } from '../servers/panel-provider';
 import { isPaymentSimulatorEnabled } from '../config/payment-simulator';
 import { validateRepoUrl } from '../config/product-module-params';
 import { assertNoBlockingCardPayment } from '../payments/blocking-payment.guard';
@@ -2411,7 +2412,7 @@ export class CheckoutService {
       );
     }
     const server = pack.deploymentModule?.server ?? null;
-    if (!server || server.panelProvider !== 'COOLIFY' || !server.apiBaseUrl || !server.apiTokenEnc) {
+    if (!server || !isDeploymentPanelProvider(server.panelProvider) || !server.apiBaseUrl || !server.apiTokenEnc) {
       throw new ConflictException(
         'Ce produit n’est pas encore provisionnable : la chaîne d’hébergement du produit est incomplète ' +
           '(module de déploiement ou serveur non configuré). ' +

@@ -393,7 +393,7 @@ export class SuspensionEffectsService {
 
     // ── Dispatch transport (post-commit, jamais dans la TX métier) ──────────
     try {
-      const transport = this.panelFactory.create();
+      const transport = this.panelFactory.create(target.provider);
       if (op === 'stop') await transport.stopApplication(target, p.uuid);
       else await transport.startApplication(target, p.uuid);
       if (attemptId) {

@@ -21,7 +21,6 @@ import {
   PackStatus,
   Prisma,
   Server,
-  ServerPanelProvider,
   Subscription,
   SubscriptionStatus,
   SubdomainStatus,
@@ -47,6 +46,7 @@ import {
   cpusFromCores,
   memoryFromMb,
 } from '../servers/panel-transport.factory';
+import { isDeploymentPanelProvider, sanitizePanelErrorMessage } from '../servers/panel-provider';
 import { resolveEffectiveLimits } from './limits.util';
 import { isAbsentExternalError } from '../store/order-cancel.service';
 import { CloudflareService } from '../cloudflare/cloudflare.service';
@@ -166,6 +166,42 @@ export function mapCoolifyStatus(raw: string): DeploymentStatus | null {
 }
 
 /**
+ * Mapping du statut BRUT Dokploy → DeploymentStatus.
+ *
+ * CONTRAT LIVE Dokploy : `idle` | `running` | `done` | `error`.
+ *
+ * ⚠️ POINT CRITIQUE — `running` signifie « BUILD EN COURS », PAS « l'application
+ * est en ligne ». Mapper `running` sur ACTIVE produirait un faux ACTIVE
+ * (application confirmée comme livrée alors que son image n'existe pas encore).
+ * On suit donc, à la lettre du contrat :
+ *  • `error`  → FAILED   : échec ferme du build ;
+ *  • `running`→ DEPLOYING : build en cours (transition, jamais ACTIVE) ;
+ *  • `done`   → ACTIVE   : build terminé avec succès (analogue de `finished`
+ *                 chez Coolify) ;
+ *  • `idle`   → null     : aucun build en cours → l'appelant conserve l'état
+ *                 courant (jamais de faux ACTIVE ni de faux FAILED).
+ * Tout statut inconnu → `null` (même règle).
+ */
+export function mapDokployStatus(raw: string): DeploymentStatus | null {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'error') return DeploymentStatus.FAILED;
+  if (s === 'running') return DeploymentStatus.DEPLOYING;
+  if (s === 'done') return DeploymentStatus.ACTIVE;
+  return null;
+}
+
+/**
+ * Mapping provider-AWARE du statut brut → DeploymentStatus.
+ * Dispatche vers le mapper du provider concerné ; un provider sans mapper
+ * (Hestia) ne produit JAMAIS de statut (le moteur conserve l'état courant).
+ */
+export function mapPanelStatus(provider: PanelKind | string, raw: string): DeploymentStatus | null {
+  if (provider === 'DOKPLOY') return mapDokployStatus(raw);
+  if (provider === 'COOLIFY') return mapCoolifyStatus(raw);
+  return null;
+}
+
+/**
  * Phase 10bis (N) — déploiement GitHub → Coolify, entièrement côté client.
  *
  * Le « serveur Coolify actuellement connecté » est celui que l'admin a affecté
@@ -198,7 +234,7 @@ export class DeploymentsService {
 
   private async requireDeployEnabled(): Promise<void> {
     if (!(await this.settings.isDeployEnabled())) {
-      throw new ForbiddenException('Les déploiements GitHub → Coolify sont désactivés.');
+      throw new ForbiddenException('Les déploiements GitHub sont désactivés.');
     }
   }
 
@@ -519,7 +555,7 @@ export class DeploymentsService {
         ? dto.appName.trim()
         : (repoFullName.split('/')[1] ?? 'mon-app');
       const target = this.buildTarget(server);
-      const transport = this.panelFactory.create();
+      const transport = this.panelFactory.create(target.provider);
 
       row = await this.prisma.deployment.create({
         data: {
@@ -800,7 +836,7 @@ export class DeploymentsService {
       // on trace limitsStatus=FAILED + message, visible au monitoring admin, et
       // re-applicable manuellement. Le quota disque reste enregistré, non appliqué.
       const eff = resolveEffectiveLimits(pack, module);
-      let deployDetail = 'Déploiement déclenché sur Coolify.';
+      let deployDetail = "Déploiement déclenché sur le panneau d'hébergement.";
       if (eff) {
         const limits = eff.limits;
         let limitsStatus: LimitsStatus = LimitsStatus.APPLIED;
@@ -1046,7 +1082,12 @@ export class DeploymentsService {
       const message = err instanceof Error ? err.message : String(err);
       const failed = await this.prisma.deployment.update({
         where: { id: row.id },
-        data: { status: DeploymentStatus.FAILED, detail: message },
+        // `detail` est lu par le CLIENT (vue déploiement) : le nom du moteur est
+        // neutralisé ici. Le message BRUT reste dans l'audit (admin uniquement).
+        data: {
+          status: DeploymentStatus.FAILED,
+          detail: sanitizePanelErrorMessage(message),
+        },
       });
       await this.audit.record({
         actorId: actor.sub,
@@ -1076,7 +1117,7 @@ export class DeploymentsService {
       // ── Post-intention (C2) : JAMAIS de libération automatique (jamais de
       // RELEASED après intention possible) — reprise = C4, jamais de 2ᵉ appel
       // provider aveugle. Contrat 502 inchangé pour le parcours historique. ──
-      throw new BadGatewayException(`Échec du déploiement : ${message}`);
+      throw new BadGatewayException(`Échec du déploiement : ${sanitizePanelErrorMessage(message)}`);
     }
   }
 
@@ -1740,7 +1781,7 @@ export class DeploymentsService {
     if (
       row.coolifyUuid &&
       row.server &&
-      row.server.panelProvider === ServerPanelProvider.COOLIFY &&
+      isDeploymentPanelProvider(row.server.panelProvider) &&
       row.server.apiBaseUrl &&
       row.server.apiTokenEnc
     ) {
@@ -1766,7 +1807,7 @@ export class DeploymentsService {
           );
         }
         try {
-          await this.panelFactory.create().deleteApplication(target, uuid);
+          await this.panelFactory.create(target.provider).deleteApplication(target, uuid);
           providerIssue = 'deleted';
           await this.c4.settleStandalone({
             attemptId: ticket.attemptId,
@@ -1811,9 +1852,10 @@ export class DeploymentsService {
         }
       } else {
         try {
+          const deleteTarget = this.buildTarget(row.server);
           await this.panelFactory
-            .create()
-            .deleteApplication(this.buildTarget(row.server), row.coolifyUuid);
+            .create(deleteTarget.provider)
+            .deleteApplication(deleteTarget, row.coolifyUuid);
           await this.audit.record({
             actorId: actor.sub,
             actorEmail: actor.email,
@@ -2085,16 +2127,16 @@ export class DeploymentsService {
     return { server, pack, module, subscription: subscription! };
   }
 
-  /** Vérifie que le serveur est Coolify + connecté (panelOk + credentials). */
+  /** Vérifie que le serveur est un moteur de déploiement + connecté (panelOk + credentials). */
   private requireCoolifyServer(server: Server | null | undefined): Server {
-    if (!server || server.panelProvider !== ServerPanelProvider.COOLIFY) {
+    if (!server || !isDeploymentPanelProvider(server.panelProvider)) {
       throw new BadRequestException(
-        'Le serveur Coolify de cette cible n’est pas configuré.',
+        'Le serveur d’hébergement de cette cible n’est pas configuré.',
       );
     }
     if (server.panelOk !== true || !server.apiBaseUrl || !server.apiTokenEnc) {
       throw new BadRequestException(
-        'Le serveur Coolify de cette cible n’est pas connecté (vérification API en échec).',
+        'Le serveur d’hébergement de cette cible n’est pas connecté (vérification API en échec).',
       );
     }
     return server;
@@ -2122,7 +2164,7 @@ export class DeploymentsService {
     if (module.kind === DeploymentModuleKind.SHARED_PROJECT) {
       if (!module.sharedProjectUuid) {
         throw new BadRequestException(
-          "Le module partagé n'a pas de projet Coolify configuré (page Packs).",
+          "Le module partagé n'a pas de projet d'hébergement configuré (page Packs).",
         );
       }
       return { projectUuid: module.sharedProjectUuid };
@@ -2182,7 +2224,7 @@ export class DeploymentsService {
     if (mod.kind === DeploymentModuleKind.SHARED_PROJECT) {
       if (!mod.sharedProjectUuid) {
         throw new BadRequestException(
-          "Le module partagé n'a pas de projet Coolify configuré (page Packs).",
+          "Le module partagé n'a pas de projet d'hébergement configuré (page Packs).",
         );
       }
       return { projectUuid: mod.sharedProjectUuid };
@@ -2231,9 +2273,10 @@ export class DeploymentsService {
     }
     let created: { uuid: string };
     try {
-      created = await this.panelFactory.create().createProject(this.buildTarget(server), {
+      const projectTarget = this.buildTarget(server);
+      created = await this.panelFactory.create(projectTarget.provider).createProject(projectTarget, {
         name,
-        description: 'Projet Coolify dédié du client (Module B).',
+        description: 'Projet d’hébergement dédié du client (Module B).',
         serverUuid,
       });
     } catch (err) {
@@ -2327,11 +2370,12 @@ export class DeploymentsService {
     if (existing) return { id: existing.id, projectUuid: existing.projectUuid };
 
     const name = module ? `${module.perClientPrefix}-${userId}` : `client-${userId}`;
+    const clientTarget = this.buildTarget(server);
     const created = await this.panelFactory
-      .create()
-      .createProject(this.buildTarget(server), {
+      .create(clientTarget.provider)
+      .createProject(clientTarget, {
         name,
-        description: 'Projet Coolify dédié du client (Module B).',
+        description: 'Projet d’hébergement dédié du client (Module B).',
         serverUuid: server.coolifyServerUuid ?? '0',
       });
     try {
@@ -2457,7 +2501,7 @@ export class DeploymentsService {
     if (!dep) throw new NotFoundException('Déploiement introuvable.');
     if (!dep.coolifyUuid || !dep.server || dep.server.panelOk !== true || !dep.server.apiBaseUrl || !dep.server.apiTokenEnc) {
       throw new BadRequestException(
-        'Ré-application impossible : app Coolify ou serveur connecté non tracé pour cette app.',
+        'Ré-application impossible : app ou serveur connecté non tracé pour cette app.',
       );
     }
     if (dep.limitsRamMb == null && dep.limitsCpu == null) {
@@ -2474,7 +2518,7 @@ export class DeploymentsService {
     if (dep.limitsRamMb != null && dep.limitsRamMb > 0) limits.memory = memoryFromMb(dep.limitsRamMb);
     if (dep.limitsCpu != null && dep.limitsCpu > 0) limits.cpus = cpusFromCores(dep.limitsCpu);
     const target = this.buildTarget(dep.server);
-    const transport = this.panelFactory.create();
+    const transport = this.panelFactory.create(target.provider);
     try {
       await transport.applyAppLimits(target, dep.coolifyUuid, limits);
     } catch (err) {
@@ -2483,7 +2527,9 @@ export class DeploymentsService {
         where: { id },
         data: { limitsStatus: LimitsStatus.FAILED, limitsLastError: m, limitsRetryCount: { increment: 1 } },
       });
-      throw new BadRequestException(`Échec de la ré-application des limites : ${m}`);
+      throw new BadRequestException(
+        `Échec de la ré-application des limites : ${sanitizePanelErrorMessage(m)}`,
+      );
     }
     await this.prisma.deployment.update({
       where: { id },
@@ -2502,7 +2548,7 @@ export class DeploymentsService {
       token = this.crypto.decrypt(server.apiTokenEnc!);
     } catch {
       throw new BadRequestException(
-        'Impossible de déchiffrer le jeton API Coolify (ENCRYPTION_KEY ?).',
+        'Impossible de déchiffrer le jeton API du panneau (ENCRYPTION_KEY ?).',
       );
     }
     return {
@@ -2544,7 +2590,7 @@ export class DeploymentsService {
     const server = await this.prisma.server.findUnique({ where: { id: row.serverId! } });
     if (
       !server ||
-      server.panelProvider !== ServerPanelProvider.COOLIFY ||
+      !isDeploymentPanelProvider(server.panelProvider) ||
       !server.apiBaseUrl ||
       !server.apiTokenEnc
     ) {
@@ -2553,21 +2599,22 @@ export class DeploymentsService {
     let rawStatus: string;
     let detail: string | undefined;
     try {
+      const statusTarget = this.buildTarget(server);
       const result = await this.panelFactory
-        .create()
-        .deploymentStatus(this.buildTarget(server), row.coolifyUuid!);
+        .create(statusTarget.provider)
+        .deploymentStatus(statusTarget, row.coolifyUuid!);
       rawStatus = result.rawStatus;
       detail = result.detail;
     } catch {
-      return row; // Coolify injoignable — état courant conservé
+      return row; // panneau injoignable — état courant conservé
     }
-    const mapped = mapCoolifyStatus(rawStatus);
+    const mapped = mapPanelStatus(server.panelProvider, rawStatus);
     if (!mapped || mapped === row.status) {
       return row;
     }
     const updated = await this.prisma.deployment.update({
       where: { id: row.id },
-      data: { status: mapped, detail: detail ?? `Statut Coolify : ${rawStatus}` },
+      data: { status: mapped, detail: detail ?? `Statut du panneau : ${rawStatus}` },
       include: {
         server: { select: { id: true, name: true } },
       },

@@ -7,6 +7,7 @@ import {
 import { HostingPack, PackStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { isDeploymentPanelProvider } from '../servers/panel-provider';
 import { Actor } from '../users/users.service';
 import { CreatePackDto, UpdatePackDto } from './dto/create-pack.dto';
 import {
@@ -93,12 +94,12 @@ export class PacksService {
     }
     if (!module.server) {
       throw new BadRequestException(
-        `Le module « ${module.name} » (${module.code}) n'a aucun serveur : associez-lui un serveur Coolify avant de le lier à un pack.`,
+        `Le module « ${module.name} » (${module.code}) n'a aucun serveur : associez-lui un serveur d'hébergement avant de le lier à un pack.`,
       );
     }
-    if (module.server.panelProvider !== 'COOLIFY') {
+    if (!isDeploymentPanelProvider(module.server.panelProvider)) {
       throw new BadRequestException(
-        `Le module « ${module.name} » (${module.code}) n'est rattaché à aucun serveur Coolify : sa chaîne de déploiement ne peut pas fonctionner.`,
+        `Le module « ${module.name} » (${module.code}) n'est rattaché à aucun serveur d'hébergement compatible : sa chaîne de déploiement ne peut pas fonctionner.`,
       );
     }
   }

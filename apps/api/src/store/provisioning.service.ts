@@ -26,7 +26,7 @@ import { AuditService } from '../audit/audit.service';
 import { CryptoService } from '../crypto/crypto.service';
 import { MailSettingsService } from '../mail/mail-settings.service';
 import { CloudflareService } from '../cloudflare/cloudflare.service';
-import { DeploymentsService, mapCoolifyStatus } from '../deployments/deployments.service';
+import { DeploymentsService, mapPanelStatus } from '../deployments/deployments.service';
 import { HttpAvailabilityService } from '../common/http-availability.service';
 import { resolveEffectiveLimits } from '../deployments/limits.util';
 import { clientAreaUrl } from './web-links';
@@ -37,6 +37,7 @@ import {
   PanelTransport,
 } from '../servers/panel-transport.factory';
 import { resolveBuildPackPortContract } from '../servers/runtime-port-contract';
+import { isDeploymentPanelProvider } from '../servers/panel-provider';
 import { isHostingC3Enabled } from '../hosting/c3-flag';
 import { isHostingC4Enabled } from '../hosting/c4-flag';
 import { C3CapabilityService } from '../hosting/c3-capability.service';
@@ -659,11 +660,11 @@ export class ProvisioningService {
     }
     const params = (order.product.moduleParams ?? {}) as Record<string, unknown>;
     if (typeof params.repoUrl !== 'string' || !params.repoUrl.trim()) {
-      return 'Produit sans repoUrl — création Coolify impossible.';
+      return 'Produit sans repoUrl — création d’application impossible.';
     }
     const server = order.product.pack?.deploymentModule?.server;
-    if (!server || server.panelProvider !== 'COOLIFY' || !server.apiBaseUrl || !server.apiTokenEnc) {
-      return 'Aucun serveur Coolify configuré pour ce produit.';
+    if (!server || !isDeploymentPanelProvider(server.panelProvider) || !server.apiBaseUrl || !server.apiTokenEnc) {
+      return 'Aucun serveur d’hébergement configuré pour ce produit.';
     }
     return null;
   }
@@ -1426,19 +1427,19 @@ export class ProvisioningService {
       }
     }
     const deadline = Date.now() + 120_000;
-    // Aucun canal de preuve (ni statut Coolify ni HTTP) → pas ready, sans attendre.
+    // Aucun canal de preuve (ni statut du panneau ni HTTP) → pas ready, sans attendre.
     if (!server && !fqdn) return false;
     while (Date.now() < deadline) {
-      // Preuve 1 : statut build Coolify.
-      if (server && server.panelProvider === 'COOLIFY' && server.apiBaseUrl && server.apiTokenEnc) {
+      // Preuve 1 : statut de build fourni par le panneau.
+      if (server && isDeploymentPanelProvider(server.panelProvider) && server.apiBaseUrl && server.apiTokenEnc) {
         try {
           const target = this.buildTarget(server as Parameters<ProvisioningService['buildTarget']>[0]);
-          const res = await this.panelFactory.create().deploymentStatus(target, dep.coolifyUuid);
-          const mapped = mapCoolifyStatus(res.rawStatus);
+          const res = await this.panelFactory.create(target.provider).deploymentStatus(target, dep.coolifyUuid);
+          const mapped = mapPanelStatus(target.provider, res.rawStatus);
           if (mapped === DeploymentStatus.ACTIVE) return true;
           if (mapped === DeploymentStatus.FAILED) return false; // échec ferme → relance admin
         } catch {
-          // Coolify injoignable → on tente la preuve HTTP avant de relancer.
+          // Panneau injoignable → on tente la preuve HTTP avant de relancer.
         }
       }
       // Preuve 2 : le sous-domaine répond (best-effort, service HTTP partagé 17B.3A).
@@ -1928,7 +1929,7 @@ export class ProvisioningService {
         throw await this.buildProofRejection(
           order.id,
           'client_project_mismatch',
-          'Le projet Coolify du déploiement ne correspond pas au projet client enregistré.',
+          'Le projet du déploiement ne correspond pas au projet client enregistré.',
           actor,
           adminReason,
         );
@@ -1963,7 +1964,7 @@ export class ProvisioningService {
         throw await this.buildProofRejection(
           order.id,
           'client_project_unlinked',
-          'Projet Coolify du déploiement non rattaché à un projet client vérifiable.',
+          'Projet du déploiement non rattaché à un projet client vérifiable.',
           actor,
           adminReason,
         );
@@ -1981,7 +1982,7 @@ export class ProvisioningService {
       throw await this.buildProofRejection(
         order.id,
         'client_project_unlinked',
-        'Aucun projet Coolify rattaché au déploiement — correspondance non vérifiable.',
+        'Aucun projet rattaché au déploiement — correspondance non vérifiable.',
         actor,
         adminReason,
       );
@@ -2012,7 +2013,7 @@ export class ProvisioningService {
       throw await this.buildProofRejection(
         order.id,
         'proof_insufficient',
-        `Preuve de mise en ligne insuffisante (lifecycle=${observation.lifecycle}, proofPolicy=${observation.proofPolicy}, httpServed=${String(observation.httpServed ?? 'n/a')}, detail=${observation.detail ?? 'n/a'}) : ${blocker}. Activez un healthcheck Coolify (running:healthy) ou exposez un FQDN public servi en HTTPS.`,
+        `Preuve de mise en ligne insuffisante (lifecycle=${observation.lifecycle}, proofPolicy=${observation.proofPolicy}, httpServed=${String(observation.httpServed ?? 'n/a')}, detail=${observation.detail ?? 'n/a'}) : ${blocker}. Activez un healthcheck du panneau d'hébergement ou exposez un FQDN public servi en HTTPS.`,
         actor,
         adminReason,
       );
@@ -2125,7 +2126,7 @@ export class ProvisioningService {
    * Contrat consolidé (règle GO 1) :
    *  - Seul canal READY = preuve POSITIVE identity-bound
    *    `deploymentStatus(uuid)` sur le provider/serveur EXACTS de la cible →
-   *    `mapCoolifyStatus == ACTIVE`. `ABSENT`/`FAILED`/`PRESENT non ACTIVE`/
+   *    `mapPanelStatus == ACTIVE`. `ABSENT`/`FAILED`/`PRESENT non ACTIVE`/
    *    `UNAVAILABLE` (même si le FQDN répond) ⇒ refus, AUCUN ACTIVE ; le
    *    HTTP du FQDN est EXCLU d'ici. Lectures réseau HORS transaction.
    *  - TX finale (verrous `Order → Tracking → HostingService → Allocation →
@@ -2221,7 +2222,7 @@ export class ProvisioningService {
     const server = dep.server;
     if (
       !server ||
-      server.panelProvider !== 'COOLIFY' ||
+      !isDeploymentPanelProvider(server.panelProvider) ||
       !server.apiBaseUrl ||
       !server.apiTokenEnc
     ) {
@@ -2239,14 +2240,14 @@ export class ProvisioningService {
     }
 
     // ── LECTURE réseau HORS transaction : preuve identity-bound ─────────────
+    const statusTarget = this.buildTarget(
+      server as Parameters<ProvisioningService['buildTarget']>[0],
+    );
     let providerStatus: string;
     try {
       const res = await this.panelFactory
-        .create()
-        .deploymentStatus(
-          this.buildTarget(server as Parameters<ProvisioningService['buildTarget']>[0]),
-          dep.coolifyUuid,
-        );
+        .create(statusTarget.provider)
+        .deploymentStatus(statusTarget, dep.coolifyUuid);
       providerStatus = res.rawStatus;
     } catch (e) {
       // ABSENT (404) comme erreur réseau générique ⇒ refus ; AUCUN repli HTTP.
@@ -2256,7 +2257,7 @@ export class ProvisioningService {
           : 'Provider injoignable — finalisation refusée (unavailable).',
       );
     }
-    const mapped = mapCoolifyStatus(providerStatus);
+    const mapped = mapPanelStatus(statusTarget.provider, providerStatus);
     if (mapped === DeploymentStatus.FAILED) {
       throw new ConflictException('Build en échec chez le provider — finalisation refusée.');
     }
@@ -2452,7 +2453,9 @@ export class ProvisioningService {
   }
 
   /**
-   * Limites CPU/RAM d'un pack au format Coolify (`limits_cpus`/`limits_memory`).
+   * Limites CPU/RAM d'un pack au format Docker (`cpus`/`memory`), traduites par
+   * chaque transport vers son propre contrat (`limits_cpus`/`limits_memory` chez
+   * Coolify, `cpuLimit`/`memoryLimit` chez Dokploy).
    * Renvoie null si aucun plafond à appliquer (pack inactif ou sans valeur).
    * Partagé entre la création d'app et `syncAppLimits` (Bloc 2/3).
    */
@@ -2497,7 +2500,7 @@ export class ProvisioningService {
     const limits = this.buildLimits(pack);
     if (
       !server ||
-      server.panelProvider !== 'COOLIFY' ||
+      !isDeploymentPanelProvider(server.panelProvider) ||
       !server.apiBaseUrl ||
       !server.apiTokenEnc ||
       !limits
@@ -2514,7 +2517,7 @@ export class ProvisioningService {
     });
 
     const target = this.buildTarget(server as Parameters<ProvisioningService['buildTarget']>[0]);
-    const transport = this.panelFactory.create();
+    const transport = this.panelFactory.create(target.provider);
 
     let applied = 0;
     let failed = 0;
@@ -2549,7 +2552,7 @@ export class ProvisioningService {
     try {
       token = this.crypto.decrypt(server.apiTokenEnc!);
     } catch {
-      throw new Error('Impossible de déchiffrer le jeton API Coolify (ENCRYPTION_KEY ?).');
+      throw new Error('Impossible de déchiffrer le jeton API du panneau (ENCRYPTION_KEY ?).');
     }
     return {
       provider: server.panelProvider as PanelKind,
@@ -2572,12 +2575,15 @@ export class ProvisioningService {
   }
 
   /**
-   * AUTO-DÉTECTION du serveur Coolify cible (demande utilisateur : « si le champ
-   * Serveur Coolify cible (uuid) est vide → utiliser le uuid détecté »). Quand
+   * AUTO-DÉTECTION du serveur cible côté panneau (demande utilisateur : « si le
+   * champ Serveur cible (uuid) est vide → utiliser le uuid détecté »). Quand
    * `server.coolifyServerUuid` est vide, on interroge `GET /servers` et on
    * choisit celui qui correspond au `hostname`/`ip` du serveur saisi, sinon le
    * premier. Best-effort : tout échec renvoie undefined → le transport se replie
    * sur le défaut, on ne bloque JAMAIS le déploiement pour une détection.
+   *
+   * Provider-agnostique : un moteur sans inventaire de serveurs (Dokploy) renvoie
+   * une liste vide → best-effort ⇒ `undefined` (l'app est créée sur l'instance).
    */
   private async resolveCoolifyServerUuid(
     server: NonNullable<NonNullable<Awaited<ReturnType<ProvisioningService['resolveServer']>>>>,
@@ -2650,8 +2656,8 @@ export class ProvisioningService {
     });
     if (!fullOrder) return { message: 'Commande introuvable — app non créée.' };
     const server = fullOrder?.product.pack?.deploymentModule?.server ?? null;
-    if (!server || server.panelProvider !== 'COOLIFY' || !server.apiBaseUrl || !server.apiTokenEnc) {
-      return { message: 'Aucun serveur Coolify configuré pour ce produit — app non créée (DNS seul).' };
+    if (!server || !isDeploymentPanelProvider(server.panelProvider) || !server.apiBaseUrl || !server.apiTokenEnc) {
+      return { message: 'Aucun serveur d’hébergement configuré pour ce produit — app non créée (DNS seul).' };
     }
     const params = (fullOrder?.product.moduleParams ?? {}) as Record<string, unknown>;
     const repoUrl = typeof params.repoUrl === 'string' ? params.repoUrl : null;
@@ -2686,7 +2692,7 @@ export class ProvisioningService {
       ? String(params.appName).trim()
       : fullOrder?.product.name ?? 'app';
     const target = this.buildTarget(server as Parameters<ProvisioningService['buildTarget']>[0]);
-    const transport = this.panelFactory.create();
+    const transport = this.panelFactory.create(target.provider);
     const mod = fullOrder?.product.pack?.deploymentModule ?? null;
     const userId = ctx.order.customer?.userId ?? null;
     // Choix du projet Coolify selon le type de module (A/B) :
@@ -2955,7 +2961,9 @@ export class ProvisioningService {
     await transport.deployApp(target, appUuid);
 
     // Row Deployment : création (nouvelle app) ou mise à jour du déploiement.
-    const deployDetail = ctx.fqdn ? `App : https://${ctx.fqdn}` : 'Déploiement déclenché sur Coolify.';
+    const deployDetail = ctx.fqdn
+      ? `App : https://${ctx.fqdn}`
+      : "Déploiement déclenché sur le panneau d'hébergement.";
     // Limites effectives (overrides module prioritaires) — partagées entre la
     // création et la mise à jour (row C3 créée en TX-C AVANT appel provider :
     // ses limites sont tracées mais `limitsStatus` reste null jusqu'ici).
@@ -3048,7 +3056,7 @@ export class ProvisioningService {
         ? existingUuid
           ? `App réutilisée et redéployée — « Mes applications » (${appUuid}).`
           : `App créée et ajoutée à « Mes applications » (${appUuid}).`
-        : `App Coolify ${existingUuid ? 'réutilisée' : 'créée'} (${appUuid}) — non liée à un compte client.`,
+        : `App ${existingUuid ? 'réutilisée' : 'créée'} (${appUuid}) — non liée à un compte client.`,
     };
   }
 
@@ -3350,7 +3358,7 @@ export class ProvisioningService {
     if (ctx.appUuid && server && (server as { apiBaseUrl?: string | null }).apiBaseUrl) {
       try {
         const target = this.buildTarget(server as Parameters<ProvisioningService['buildTarget']>[0]);
-        const transport = this.panelFactory.create();
+        const transport = this.panelFactory.create(target.provider);
         await transport.setAppDomain(target, ctx.appUuid, alloc.fqdn);
         await transport.deployApp(target, ctx.appUuid);
       } catch {

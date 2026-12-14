@@ -13,6 +13,7 @@ import {
   PanelTransportFactory,
 } from './panel-transport.factory';
 import { HostResolverFactory } from './host-resolver.factory';
+import { PANEL_PROVIDERS } from './panel-provider';
 import { Actor } from '../users/users.service';
 
 /**
@@ -248,17 +249,28 @@ export class ServersService {
   }
 
   /**
-   * Phase 9 (ADR-010): vérification de l'API du panneau serveur (Hestia/Coolify).
+   * Phase 9 (ADR-010): vérification de l'API du panneau serveur
+   * (Hestia / Coolify / Dokploy).
    * Le transport (PanelTransportFactory) touche l'API réelle du panneau si une
    * URL + un jeton sont configurés ; le jeton est déchiffré À LA VOLÉE (jamais
    * logué, jamais renvoyé). Le résultat est persisté (panelVerifiedAt/Ok/Detail)
    * et journalisé sous `server.panel.verify`.
+   *
+   * Le PROVIDER est transmis à la factory : chaque moteur a son transport
+   * (Coolify/Hestia en REST, Dokploy en tRPC). Un provider hors catalogue est
+   * refusé en 400 explicite — jamais un repli silencieux sur Coolify, qui
+   * vérifierait un panneau avec le mauvais protocole.
    */
   async verifyPanel(id: string, actor: Actor): Promise<ServerPanelVerifyResult> {
     const server = await this.findRaw(id);
     if (server.panelProvider === 'NONE') {
       throw new BadRequestException(
         'Aucun module de panneau sélectionné (panelProvider).',
+      );
+    }
+    if (!(PANEL_PROVIDERS as readonly string[]).includes(server.panelProvider)) {
+      throw new BadRequestException(
+        `Fournisseur de panneau non reconnu (${server.panelProvider}) — vérification impossible.`,
       );
     }
     if (!server.apiBaseUrl) {
@@ -279,9 +291,10 @@ export class ServersService {
         'Impossible de déchiffrer le jeton API du panneau (ENCRYPTION_KEY ?).',
       );
     }
-    const transport = this.panelFactory.create();
+    const provider = server.panelProvider as PanelKind;
+    const transport = this.panelFactory.create(provider);
     const result = await transport.verify({
-      provider: server.panelProvider as PanelKind,
+      provider,
       baseUrl: server.apiBaseUrl,
       token,
       user: server.apiUser,

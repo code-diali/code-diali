@@ -31,6 +31,7 @@
  */
 
 import { isUsableRepoUrl } from './seed-product-contract';
+import { isDeploymentPanelProvider } from '../servers/panel-provider';
 
 /** Action de provisioning qui materialise une application (donc un dépôt). */
 export const CREATE_APP_ACTION = 'CREATE_APP';
@@ -120,11 +121,11 @@ export function classifyCatalogProduct(product: CatalogProductSnapshot): Catalog
     if (!server) {
       return { ...base, status: 'broken', reason: 'MODULE SANS SERVEUR ✗', repoConfigured };
     }
-    if (server.panelProvider !== 'COOLIFY') {
+    if (!isDeploymentPanelProvider(server.panelProvider)) {
       return {
         ...base,
         status: 'broken',
-        reason: `SERVEUR NON COOLIFY ✗ (panelProvider=${server.panelProvider ?? 'inconnu'})`,
+        reason: `SERVEUR NON COMPATIBLE ✗ (panelProvider=${server.panelProvider ?? 'inconnu'})`,
         repoConfigured,
       };
     }

@@ -1070,7 +1070,7 @@ describe('DeploymentsService', () => {
         activeSubscription(packWithModule({ deploymentModule: moduleRow({ sharedProjectUuid: null }) })),
       );
       await expect(service.create({ repoFullName: 'owner/repo' }, actor)).rejects.toThrow(
-        /projet Coolify configuré/,
+        /projet d'hébergement configuré/,
       );
       expect(mockPrisma.deployment.create).not.toHaveBeenCalled();
     });

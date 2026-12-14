@@ -199,7 +199,7 @@ describe('liaison pack ↔ module — intégration simulée (round-trip)', () =>
     expect(prisma.packs).toHaveLength(0);
   });
 
-  it('refuse un module sans serveur COOLIFY ⇒ 400 explicite et AUCUN pack créé', async () => {
+  it('refuse un module sans serveur d’hébergement ⇒ 400 explicite et AUCUN pack créé', async () => {
     prisma.modules[0].server = null;
     const err = await captureError(
       service.create({ name: 'Starter', ramMb: 1024, deploymentModuleId: 'mod-a' }, actor),
@@ -210,7 +210,7 @@ describe('liaison pack ↔ module — intégration simulée (round-trip)', () =>
     expect(prisma.packs).toHaveLength(0);
   });
 
-  it('refuse un module rattaché à un serveur NON Coolify ⇒ 400 explicite', async () => {
+  it('refuse un module rattaché à un serveur NON compatible ⇒ 400 explicite', async () => {
     prisma.modules[0].server = {
       id: 'srv-1',
       panelProvider: 'PAAAS',
@@ -222,8 +222,25 @@ describe('liaison pack ↔ module — intégration simulée (round-trip)', () =>
     );
     expect(err).toBeInstanceOf(BadRequestException);
     expect(err.getStatus?.()).toBe(400);
-    expect(err.message).toMatch(/coolify/i);
+    // Le message ne cite AUCUN moteur : il reste valable quel que soit le panel.
+    expect(err.message).not.toMatch(/coolify|dokploy/i);
+    expect(err.message).toMatch(/compatible/i);
     expect(prisma.packs).toHaveLength(0);
+  });
+
+  it('accepte un module rattaché à un serveur DOKPLOY ⇒ pack créé et lié', async () => {
+    prisma.modules[0].server = {
+      id: 'srv-dokploy',
+      panelProvider: 'DOKPLOY',
+      apiBaseUrl: 'https://dokploy.example.test',
+      apiTokenEnc: 'enc:token',
+    };
+    const created = await service.create(
+      { name: 'Starter', ramMb: 1024, deploymentModuleId: 'mod-a' },
+      actor,
+    );
+    expect(created.deploymentModuleId).toBe('mod-a');
+    expect(prisma.packs).toHaveLength(1);
   });
 
   it('un module devenu INDISPONIBLE n’empêche pas de modifier le pack (association conservée)', async () => {

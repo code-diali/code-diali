@@ -3,12 +3,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ServerPanelProvider } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CryptoService } from '../crypto/crypto.service';
 import { Actor } from '../users/users.service';
 import { PanelKind, PanelTarget, PanelTransportFactory } from '../servers/panel-transport.factory';
+import { isDeploymentPanelProvider } from '../servers/panel-provider';
 import {
   CreateDeploymentModuleDto,
   UpdateDeploymentModuleDto,
@@ -125,27 +125,30 @@ export class DeploymentModulesService {
   }
 
   /**
-   * Liste LIVE des projets Coolify du serveur du module (Module A : l'admin
-   * choisit le projet partagé parmi la liste réelle). Retourne aussi la
-   * sélection courante (sharedProjectUuid) pour l'UI.
+   * Liste LIVE des projets du serveur du module (Module A : l'admin choisit le
+   * projet partagé parmi la liste réelle). Retourne aussi la sélection courante
+   * (sharedProjectUuid) pour l'UI.
    */
   async listProjects(id: string): Promise<{ projects: { uuid: string; name: string }[]; selected: string | null }> {
     const module = await this.findOne(id);
     if (!module.server) {
       throw new BadRequestException(
-        'Ce module n’a pas de serveur Coolify associé — impossible de lister les projets.',
+        'Ce module n’a pas de serveur d’hébergement associé — impossible de lister les projets.',
       );
     }
     const server = await this.prisma.server.findUnique({ where: { id: module.server.id } });
-    if (!server || server.panelProvider !== ServerPanelProvider.COOLIFY) {
-      throw new BadRequestException('Le serveur de ce module n’est pas Coolify.');
+    if (!server || !isDeploymentPanelProvider(server.panelProvider)) {
+      throw new BadRequestException(
+        'Le serveur de ce module n’est pas un moteur d’hébergement compatible.',
+      );
     }
     if (!server.apiTokenEnc || !server.apiBaseUrl) {
-      throw new BadRequestException('Le serveur Coolify de ce module n’est pas connecté.');
+      throw new BadRequestException(
+        'Le serveur d’hébergement de ce module n’est pas connecté.',
+      );
     }
-    const projects = await this.panelFactory
-      .create()
-      .listProjects(this.buildTarget(server));
+    const target = this.buildTarget(server);
+    const projects = await this.panelFactory.create(target.provider).listProjects(target);
     return { projects, selected: module.sharedProjectUuid };
   }
 
@@ -154,8 +157,10 @@ export class DeploymentModulesService {
     if (!server) {
       throw new BadRequestException('Serveur introuvable.');
     }
-    if (server.panelProvider !== ServerPanelProvider.COOLIFY) {
-      throw new BadRequestException('Le serveur du module doit être un serveur Coolify connecté.');
+    if (!isDeploymentPanelProvider(server.panelProvider)) {
+      throw new BadRequestException(
+        'Le serveur du module doit être un serveur d’hébergement connecté.',
+      );
     }
   }
 
@@ -170,7 +175,7 @@ export class DeploymentModulesService {
       token = this.crypto.decrypt(server.apiTokenEnc!);
     } catch {
       throw new BadRequestException(
-        'Impossible de déchiffrer le jeton API Coolify (ENCRYPTION_KEY ?).',
+        'Impossible de déchiffrer le jeton API du panneau (ENCRYPTION_KEY ?).',
       );
     }
     return {

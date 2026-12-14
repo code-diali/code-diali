@@ -284,7 +284,7 @@ export class UsersService {
       );
     }
     if (!module.server) {
-      throw new NotFoundException('Le module n\'a pas de serveur Coolify configuré.');
+      throw new NotFoundException('Le module n\'a pas de serveur d\'hébergement configuré.');
     }
 
     const result = await this.deployments.getOrCreateClientProject(

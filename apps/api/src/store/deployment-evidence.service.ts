@@ -89,7 +89,7 @@ export class DeploymentEvidenceService {
 
     let raw: { rawStatus: string; detail?: string };
     try {
-      raw = await this.panelFactory.create().deploymentStatus(target, context.resourceId);
+      raw = await this.panelFactory.create(target.provider).deploymentStatus(target, context.resourceId);
     } catch (e) {
       this.log.warn(`evidence: statut panel injoignable deployment=${deployment.id}: ${String(e)}`);
       return unknownObservation('statut panel injoignable');

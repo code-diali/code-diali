@@ -637,7 +637,7 @@ export class OrderCancelService {
               holder: actor.sub,
               targetIntent: { type: 'application', serverId: server!.id, uuid },
             },
-            () => this.panelFactory.create().deleteApplication(target, uuid),
+            () => this.panelFactory.create(target.provider).deleteApplication(target, uuid),
           );
           provider = issue;
           providerConfirmed = issue === 'deleted' || issue === 'absent';
@@ -650,7 +650,7 @@ export class OrderCancelService {
         } else {
           try {
             const target = this.buildTarget(server!);
-            await this.panelFactory.create().deleteApplication(target, deployment.coolifyUuid);
+            await this.panelFactory.create(target.provider).deleteApplication(target, deployment.coolifyUuid);
             provider = 'deleted';
             providerConfirmed = true;
           } catch (e) {
