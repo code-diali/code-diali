@@ -30,10 +30,14 @@ Coolify qui hébergent les apps clients. La base Postgres de la plateforme vivra
 - Le panel qui héberge les apps clients est un **détail d'implémentation interne**, jamais exposé
   aux clients (jamais d'UUID Coolify, de nom d'app, de hostname serveur, de routes `/api/*` du
   panneau, ni dans l'UI, ni dans les emails).
-- **Aujourd'hui : Coolify.** **Demain : d'autres possibles** (Hestia est déjà utilisé pour du suivi
-  de métriques serveur). Abstraction = `PanelTransport` / `PanelTransportFactory`
-  (`apps/api/src/servers/panel-transport.factory.ts`). Tout nouveau panel doit s'implémenter derrière
-  cette abstraction, sans fuite côté client.
+- **Aujourd'hui : Coolify et Dokploy** sont supportés (Dokploy via son API tRPC, Coolify via son
+  API REST) ; d'autres restent possibles (Hestia est déjà utilisé pour du suivi de métriques
+  serveur, sans porter d'applications). Abstraction = `PanelTransport` / `PanelTransportFactory`
+  (`apps/api/src/servers/panel-transport.factory.ts`) ; le catalogue des moteurs qui **portent un
+  déploiement** est la source de vérité unique `DEPLOYMENT_PANEL_PROVIDERS`
+  (`apps/api/src/servers/panel-provider.ts`) — toute garde métier passe par
+  `isDeploymentPanelProvider`, jamais par une comparaison littérale. Tout nouveau panel doit
+  s'implémenter derrière cette abstraction, sans fuite côté client (voir ADR-043).
 
 ## 5. Installation de la plateforme — deux voies à fournir (les deux)
    a. **Interface web d'installation** : demande « host / user / password » PostgreSQL et configure
@@ -46,7 +50,8 @@ Coolify qui hébergent les apps clients. La base Postgres de la plateforme vivra
 ## 6. Règle d'exploitation dérivée (neutre vis-à-vis de l'abstraction)
 Les opérations de déploiement/redéploiement d'apps passent **par l'API du panneau via le chemin de
 code de la plateforme** (`PanelTransport.deployApp` / `createGitApp` / `applyAppLimits`…), **jamais**
-par l'interface web du panneau ni par des commandes Docker « à la main ». Coolify reste invisible.
+par l'interface web du panneau ni par des commandes Docker « à la main ». Le panneau reste invisible
+(quel que soit le moteur : Coolify, Dokploy ou un futur).
 Voir aussi `PROJECT_CONTEXT.md` et `DECISIONS.md`.
 
 ### Rappel — avant toute mise en prod réelle (fin de projet)
