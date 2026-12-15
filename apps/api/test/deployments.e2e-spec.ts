@@ -491,7 +491,7 @@ describe('Deployments GitHub → Coolify (e2e, Phase 10bis)', () => {
       .set('Authorization', `Bearer ${dToken}`)
       .send({ repoUrl: 'https://gitlab.com/foo/bar.git' })
       .expect(400);
-    expect(String(res.body.message)).toContain('Coolify de cette cible');
+    expect(String(res.body.message)).toBe('Le serveur d’hébergement de cette cible n’est pas configuré.');
   });
 
   it('a deployed app fails cleanly: Coolify create refused → 502 + FAILED row + audit deploy.failed', async () => {
